@@ -15,13 +15,20 @@ from lightweight_charts_v5 import lightweight_charts_v5_component as _component
 
 DISPLAY_TZ = "Asia/Seoul"
 LINE_STYLES = {"solid": 0, "dotted": 1, "dashed": 2, "large_dashed": 3, "sparse_dotted": 4}
-SESSION_FILL = {"pre": "rgba(255, 212, 59, 0.10)", "after": "rgba(132, 94, 247, 0.10)"}
+SESSION_FILL = {"pre": "rgba(255, 212, 59, 0.06)", "after": "rgba(132, 94, 247, 0.07)"}
+
+# 눈이 편하도록 어두운 배경과 채도를 낮춘 색을 기본으로 한다. 상승 빨강, 하락 파랑은 유지한다.
+THEMES = {
+    "dark": {"background": "#16181d", "text": "#b4bac4", "grid": "rgba(180, 186, 196, 0.07)", "border": "#2a2e36"},
+    "light": {"background": "#ffffff", "text": "#495057", "grid": "rgba(73, 80, 87, 0.08)", "border": "#dee2e6"},
+}
 
 
 @dataclass(frozen=True)
 class ChartOptions:
-    up_color: str = "#e03131"      # 한국식: 상승 빨강
-    down_color: str = "#1971c2"    # 하락 파랑
+    up_color: str = "#ef6b6b"      # 한국식: 상승 빨강 (어두운 배경에서 눈부시지 않게 채도를 낮춤)
+    down_color: str = "#5b9bd5"    # 하락 파랑
+    theme: str = "dark"            # "dark" | "light"
     show_sessions: bool = True
     include_overnight: bool = False
     price_height: int = 460
@@ -160,7 +167,14 @@ def to_component_charts(
             "options": {"color": ln.color, "lineWidth": 1, "lineStyle": LINE_STYLES[ln.style], "title": ln.name,
                         "lastValueVisible": True, "priceLineVisible": False, "crosshairMarkerVisible": False},
         })
-    chart_options = {"timeScale": {"timeVisible": True, "secondsVisible": False}}
+    th = THEMES[opt.theme]
+    chart_options = {
+        "layout": {"background": {"type": "solid", "color": th["background"]}, "textColor": th["text"],
+                   "fontSize": 13, "attributionLogo": True},
+        "grid": {"vertLines": {"color": th["grid"]}, "horzLines": {"color": th["grid"]}},
+        "rightPriceScale": {"borderColor": th["border"]},
+        "timeScale": {"timeVisible": True, "secondsVisible": False, "borderColor": th["border"]},
+    }
     result = [{"chart": chart_options, "series": price_series, "height": opt.price_height}]
 
     up = (bars["close"] >= bars["open"]).to_numpy()

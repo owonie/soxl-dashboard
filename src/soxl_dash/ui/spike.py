@@ -61,22 +61,22 @@ def main() -> None:
     close = bars["close"]
     key = bars["trading_date"]
     overlays = [chart.Overlay(f"SMA {n}", ind.sma(close, n), c)
-                for n, c in ((5, "#f08c00"), (20, "#2f9e44"), (60, "#7048e8"))]
-    overlays.append(chart.Overlay("VWAP", ind.session_vwap(bars, key), "#e64980", 2))
+                for n, c in ((5, "#e8b04a"), (20, "#6fcf97"), (60, "#a78bfa"))]
+    overlays.append(chart.Overlay("VWAP", ind.session_vwap(bars, key), "#f783ac", 2))
     macd = ind.macd(close)
     panes = [
         chart.Pane("거래량", [chart.PaneSeries("거래량", "Histogram", bars["volume"])], 110),
-        chart.Pane("RSI(14)", [chart.PaneSeries("RSI", "Line", ind.rsi(close, 14), "#7048e8")], 110),
+        chart.Pane("RSI(14)", [chart.PaneSeries("RSI", "Line", ind.rsi(close, 14), "#a78bfa")], 110),
         chart.Pane("MACD(12,26,9)", [
             chart.PaneSeries("히스토그램", "Histogram", macd["hist"], coloring="sign"),
-            chart.PaneSeries("MACD", "Line", macd["macd"], "#1c7ed6"),
-            chart.PaneSeries("시그널", "Line", macd["signal"], "#f08c00"),
+            chart.PaneSeries("MACD", "Line", macd["macd"], "#74c0fc"),
+            chart.PaneSeries("시그널", "Line", macd["signal"], "#e8b04a"),
         ], 130),
     ]
     lines = [
-        chart.HLine("진입가", entry, "#495057", "solid"),
-        chart.HLine("손절 -3.4%", round(entry * 0.966, 2), "#1971c2"),
-        chart.HLine("익절 +6%", round(entry * 1.06, 2), "#e03131"),
+        chart.HLine("진입가", entry, "#adb5bd", "solid"),
+        chart.HLine("손절 -3.4%", round(entry * 0.966, 2), "#5b9bd5"),
+        chart.HLine("익절 +6%", round(entry * 1.06, 2), "#ef6b6b"),
     ]
     chart.render(bars, overlays, panes, lines, options=chart.ChartOptions(key="spike", zoom_level=150))
     st.caption(f"마지막 봉(KST): {bars.index[-1].tz_convert('Asia/Seoul'):%Y-%m-%d %H:%M} / ET: {bars.index[-1]:%Y-%m-%d %H:%M}")

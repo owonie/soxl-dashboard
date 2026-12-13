@@ -43,8 +43,11 @@ def test_first_series_is_candlestick_with_korean_colors():
     s = charts()[0]["series"][0]
     assert s["type"] == "Candlestick"
     assert set(s["data"][0]) == {"time", "open", "high", "low", "close"}
-    assert s["options"]["upColor"] == "#e03131" and s["options"]["downColor"] == "#1971c2"
-    assert s["options"]["wickUpColor"] == "#e03131" and s["options"]["borderDownColor"] == "#1971c2"
+    up, down = ChartOptions().up_color, ChartOptions().down_color
+    assert s["options"]["upColor"] == up and s["options"]["downColor"] == down
+    assert s["options"]["wickUpColor"] == up and s["options"]["borderDownColor"] == down
+    assert up.lower().startswith("#e") or up.lower().startswith("#f")  # 빨간 계열
+    assert down.lower()[5:7] > down.lower()[1:3]  # 파란 성분이 빨간 성분보다 큼
 
 
 def test_colors_configurable():
@@ -103,7 +106,7 @@ def test_volume_pane_is_histogram_colored_by_candle_direction():
     assert len(c) == 2 and c[1]["height"] == 120
     s = c[1]["series"][0]
     assert s["type"] == "Histogram"
-    assert s["data"][1]["color"] == "#1971c2" and s["data"][2]["color"] == "#e03131"
+    assert s["data"][1]["color"] == ChartOptions().down_color and s["data"][2]["color"] == ChartOptions().up_color
 
 
 def test_three_panes_stack_in_order():
@@ -149,3 +152,15 @@ def test_labels_avoid_forbidden_words():
 def test_empty_bars_return_empty_candlestick_without_error():
     c = charts(bars().iloc[0:0])
     assert c[0]["series"][0]["data"] == []
+
+
+def test_default_theme_is_dark_and_light_is_available():
+    dark = charts()[0]["chart"]["layout"]
+    assert dark["background"]["color"] == "#16181d" and dark["attributionLogo"] is True
+    light = charts(options=ChartOptions(theme="light"))[0]["chart"]["layout"]
+    assert light["background"]["color"] == "#ffffff"
+
+
+def test_grid_lines_are_faint():
+    grid = charts()[0]["chart"]["grid"]
+    assert grid["vertLines"]["color"].startswith("rgba") and grid["horzLines"]["color"].startswith("rgba")
