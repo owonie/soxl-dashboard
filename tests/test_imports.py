@@ -41,3 +41,13 @@ def test_network_is_blocked_in_tests():
     with socket.socket() as s:
         with pytest.raises(RuntimeError):
             s.connect(("127.0.0.1", 9))
+
+
+def test_only_ui_chart_imports_the_chart_component():
+    offenders = [str(f.relative_to(SRC)) for f in FILES if "lightweight_charts_v5" in f.read_text()]
+    assert offenders == ["ui/chart.py"]
+
+
+def test_only_ui_package_imports_streamlit():
+    offenders = [str(f.relative_to(SRC)) for f in FILES if re.search(r"^\s*(from|import)\s+streamlit", f.read_text(), re.M)]
+    assert all(o.startswith("ui/") for o in offenders)
