@@ -150,3 +150,25 @@ def to_markdown(table: pd.DataFrame, symbol: str, timeframe: str) -> str:
         text = "-" if np.isnan(value) else (f"{value:,.0f}" if name == "거래량" else f"{value:.4f}")
         lines.append(f"| {name} | {text} |")
     return "\n".join(lines)
+
+
+_RANGE_DAYS = {"today": 1, "5d": 5, "20d": 20}
+
+
+def resolve_range(trading_dates, choice: str, picked: pd.Timestamp | None = None) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """기간 선택을 (시작 거래일, 끝 거래일)로 바꾼다. 끝은 가진 자료의 마지막 거래일이다.
+
+    "date" 는 고른 날짜 하루이고, 거래일이 아니면 그 앞의 가장 가까운 거래일로 맞춘다.
+    """
+    days = pd.DatetimeIndex(trading_dates).sort_values()
+    if len(days) == 0:
+        raise ValueError("거래일이 없습니다")
+    if choice == "date":
+        if picked is None:
+            raise ValueError("날짜를 골라야 합니다")
+        pos = max(days.searchsorted(pd.Timestamp(picked).normalize(), side="right") - 1, 0)
+        return days[pos], days[pos]
+    if choice not in _RANGE_DAYS:
+        raise ValueError(f"알 수 없는 기간: {choice}")
+    n = _RANGE_DAYS[choice]
+    return days[max(len(days) - n, 0)], days[-1]

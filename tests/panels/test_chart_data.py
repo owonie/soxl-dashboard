@@ -161,3 +161,33 @@ def test_markdown_copy_includes_symbol_timeframe_times_and_rows():
     assert md.startswith("| 항목 | 값 |") or "SOXL" in md.splitlines()[0]
     assert "SOXL" in md and "5분" in md and "2026-12-11 00:00 KST" in md and "2026-12-10 10:00 ET" in md
     assert "| 종가 |" in md
+
+
+# ---- 기간 해석 --------------------------------------------------------------------
+
+from soxl_dash.panels.chart_data import resolve_range
+
+DAYS = pd.to_datetime([d.strftime("%Y-%m-%d") for d in pd.bdate_range("2026-11-02", "2026-12-11")])
+
+
+def test_range_today_and_5d_and_20d_end_at_last_trading_day():
+    assert resolve_range(DAYS, "today") == (pd.Timestamp("2026-12-11"), pd.Timestamp("2026-12-11"))
+    assert resolve_range(DAYS, "5d") == (pd.Timestamp("2026-12-07"), pd.Timestamp("2026-12-11"))
+    assert resolve_range(DAYS, "20d") == (pd.Timestamp("2026-11-16"), pd.Timestamp("2026-12-11"))
+
+
+def test_range_picked_date_is_single_day_snapped_to_trading_day():
+    assert resolve_range(DAYS, "date", pd.Timestamp("2026-12-09")) == (pd.Timestamp("2026-12-09"),) * 2
+    assert resolve_range(DAYS, "date", pd.Timestamp("2026-12-12")) == (pd.Timestamp("2026-12-11"),) * 2  # 토요일
+    assert resolve_range(DAYS, "date", pd.Timestamp("2027-02-01")) == (pd.Timestamp("2026-12-11"),) * 2
+
+
+def test_range_with_fewer_days_than_requested():
+    assert resolve_range(DAYS[:3], "20d")[0] == DAYS[0]
+
+
+def test_range_unknown_choice_or_empty_calendar():
+    with pytest.raises(ValueError):
+        resolve_range(DAYS, "week")
+    with pytest.raises(ValueError):
+        resolve_range(DAYS[:0], "5d")
