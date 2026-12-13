@@ -34,6 +34,18 @@ TF_FROM_SETTINGS = {"1Min": "1분", "5Min": "5분", "15Min": "15분", "30Min": "
 RANGE_FROM_SETTINGS = {"today": "오늘", "5d": "최근 5거래일", "20d": "최근 20거래일"}
 
 
+@st.cache_resource(show_spinner="합성 자료를 만드는 중입니다")
+def demo_store_dir() -> str:
+    """합성 자료 모드: 임시 폴더에 합성 저장소를 한 번 만든다. 실제 시세가 아니다."""
+    import tempfile
+
+    from soxl_dash.ui.demo_data import build_demo_store
+
+    path = tempfile.mkdtemp(prefix="soxl_demo_")
+    build_demo_store(path)
+    return path
+
+
 def load_app_settings() -> Settings:
     for name in ("settings.toml", "settings.example.toml"):
         p = ROOT / "config" / name
@@ -86,10 +98,16 @@ def draw_symbol(settings: Settings, store: Store, symbol: str, opts: dict, plan,
 def main() -> None:
     settings = load_app_settings()
     cfg0 = settings.chart
-    data_dir = Path(os.environ.get("SOXL_DASH_DATA_DIR", settings.data_dir))
-    if not data_dir.is_absolute():
-        data_dir = ROOT / data_dir
+    demo = os.environ.get("SOXL_DASH_DEMO") == "1"
+    if demo:
+        data_dir = Path(demo_store_dir())
+    else:
+        data_dir = Path(os.environ.get("SOXL_DASH_DATA_DIR", settings.data_dir))
+        if not data_dir.is_absolute():
+            data_dir = ROOT / data_dir
     st.set_page_config(page_title="SOXL·SOXS 차트", layout="wide")
+    if demo:
+        st.warning("합성 자료로 만든 데모 화면입니다. 실제 시세가 아닙니다.")
     store = Store(data_dir)
     try:
         calendar = store.load_calendar()

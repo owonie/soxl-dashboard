@@ -50,3 +50,18 @@ def test_bracket_plan_appears_with_entry_price(monkeypatch, demo_dir):
     assert not at.exception, [e.value for e in at.exception]
     text = " ".join(m.value for m in at.markdown)
     assert "21주" in text and "환율은 가정" in text
+
+
+def test_demo_mode_builds_synthetic_data_and_shows_banner(monkeypatch, tmp_path):
+    monkeypatch.setenv("SOXL_DASH_DEMO", "1")
+    monkeypatch.setenv("SOXL_DASH_DATA_DIR", str(tmp_path / "nothing_here"))  # 데모 모드는 이 값을 무시한다
+    at = AppTest.from_file(APP, default_timeout=90).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("합성 자료" in w.value and "실제 시세가 아닙니다" in w.value for w in at.warning)
+    assert any("마지막 봉" in c.value for c in at.caption)
+
+
+def test_real_data_has_no_synthetic_banner(monkeypatch, demo_dir):
+    monkeypatch.delenv("SOXL_DASH_DEMO", raising=False)
+    at = run(monkeypatch, demo_dir)
+    assert not any("합성 자료" in w.value for w in at.warning)
