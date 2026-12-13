@@ -183,3 +183,77 @@ class Store:
         if not path.is_file():
             raise FileNotFoundError(f"corporate_actions.parquet 이 없습니다. backfill 을 먼저 실행하세요: {path}")
         return pd.read_parquet(path)
+
+    # ---- 읽기 ----------------------------------------------------------------
+
+    LOAD_COLUMNS = ["open", "high", "low", "close", "volume", "vwap", "trade_count", "trading_date", "session"]
+
+    @staticmethod
+    def _bounds(start, end) -> tuple[pd.Timestamp, pd.Timestamp]:
+        """날짜만 주면 ET 날짜 전체(양 끝 포함), 시각을 주면 그 시각까지. 반환: (포함 시작, 제외 끝) UTC."""
+        s = pd.Timestamp(start)
+        e = pd.Timestamp(end)
+        s = s.tz_localize(ET) if s.tzinfo is None else s
+        date_only = e.tzinfo is None and e == e.normalize()
+        e = e.tz_localize(ET) if e.tzinfo is None else e
+        e = e + pd.Timedelta(days=1) if date_only else e + pd.Timedelta(nanoseconds=1)
+        return s.tz_convert("UTC"), e.tz_convert("UTC")
+
+    def load_bars(
+        self,
+        symbol: str,
+        start,
+        end,
+        sessions=("pre", "regular", "after"),
+        adjusted: bool = False,
+        minutes: int = 1,
+    ) -> pd.DataFrame:
+        """읽는 길은 이 함수 하나다. 봉인 구간 제한은 없다(요구사항 7.5)."""
+        lo, hi = self._bounds(start, end)
+        empty = pd.DataFrame(
+            {c: pd.Series(dtype="float64") for c in self.LOAD_COLUMNS},
+            index=pd.DatetimeIndex([], tz=ET, name="ts"),
+        )
+        frames = []
+        for year in range(lo.year, hi.year + 1):
+            path = self._bars_path(symbol, year)
+            if path.is_file():
+                part = pd.read_parquet(path, columns=["ts", "open", "high", "low", "close", "volume", "vwap", "trade_count"])
+                frames.append(part[(part["ts"] >= lo) & (part["ts"] < hi)])
+        if not frames:
+            return empty
+        raw = pd.concat(frames, ignore_index=True).sort_values("ts")
+        if raw.empty:
+            return empty
+        calendar = self.load_calendar()
+        index = pd.DatetimeIndex(raw["ts"]).tz_convert(ET).rename("ts")
+        df = raw.drop(columns="ts").set_index(index)
+        df["trading_date"] = assign_trading_date(index, calendar["date"]).to_numpy()
+        df["session"] = assign_sessions(index, calendar)
+        df = df[df["session"].isin(list(sessions))]
+        if adjusted:
+            df = self._apply_adjustment(symbol, df)
+        df = df[self.LOAD_COLUMNS]
+        if minutes > 1:
+            early = calendar.loc[calendar["is_early_close"], "date"]
+            df = resample_bars(df, minutes, early)
+        return df
+
+    def _apply_adjustment(self, symbol: str, df: pd.DataFrame) -> pd.DataFrame:
+        try:
+            daily = self.load_daily(symbol, "1900-01-01", "2200-01-01")
+            factor = daily["adj_factor"]
+        except FileNotFoundError:
+            factor = pd.Series(dtype="float64", index=pd.DatetimeIndex([], name="date"))
+        f = pd.Series(df["trading_date"]).map(factor).to_numpy(dtype="float64")
+        if np.isnan(f).any():
+            warnings.warn(
+                f"{symbol}: adj_factor 가 없는 거래일의 봉 {int(np.isnan(f).sum())}개는 조정 가격이 NaN 입니다.",
+                UserWarning,
+                stacklevel=3,
+            )
+        out = df.copy()
+        for c in ("open", "high", "low", "close", "vwap"):
+            out[c] = out[c] * f
+        out["volume"] = out["volume"] / f
+        return out
