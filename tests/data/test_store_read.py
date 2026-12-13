@@ -123,3 +123,28 @@ def test_five_trading_days_read_under_half_second(store):
     elapsed = time.perf_counter() - t
     assert len(df) > 4000
     assert elapsed < 0.5, f"{elapsed:.3f}s"
+
+
+# ---- 워밍업 읽기 -------------------------------------------------------------------
+
+def test_warmup_loads_earlier_days_until_enough_bars(store):
+    bars, start = store.load_bars_with_warmup("SOXL", "2026-12-02", "2026-12-03", sessions=("regular",),
+                                              adjusted=False, minutes=1, warmup=500)
+    assert start == pd.Timestamp("2026-12-02 00:00", tz=ET)
+    before = bars[bars.index < start]
+    assert len(before) >= 500
+    assert len(before) == 990  # 5거래일 묶음으로 거슬러 읽는다. 가진 자료는 3거래일(210+390+390)뿐이다
+    assert bars.index.is_monotonic_increasing
+    assert bars.index[-1].strftime("%Y-%m-%d") == "2026-12-03"
+
+
+def test_warmup_zero_is_plain_load(store):
+    bars, start = store.load_bars_with_warmup("SOXL", "2026-12-02", "2026-12-02", sessions=("regular",),
+                                              adjusted=False, minutes=1, warmup=0)
+    assert len(bars) == 390 and (bars.index >= start).all()
+
+
+def test_warmup_stops_at_start_of_history(store):
+    bars, start = store.load_bars_with_warmup("SOXL", "2026-11-30", "2026-11-30", sessions=("regular",),
+                                              adjusted=False, minutes=1, warmup=100_000)
+    assert bars.index[0].strftime("%Y-%m-%d") == "2026-11-27"  # 가진 자료의 처음까지만

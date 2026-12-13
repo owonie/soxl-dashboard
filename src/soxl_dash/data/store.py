@@ -246,6 +246,38 @@ class Store:
             df = resample_bars(df, minutes, early)
         return df
 
+    def load_bars_with_warmup(
+        self,
+        symbol: str,
+        start,
+        end,
+        sessions=("pre", "regular", "after"),
+        adjusted: bool = False,
+        minutes: int = 1,
+        warmup: int = 0,
+    ) -> tuple[pd.DataFrame, pd.Timestamp]:
+        """보이는 구간(start~end)과 그 앞의 워밍업 봉을 함께 읽는다. (봉, 보이는 구간의 시작 시각)을 돌려준다.
+
+        워밍업은 start 이전의 봉이 warmup 개 이상이 될 때까지 거래일을 5일씩 거슬러 읽는다.
+        """
+        visible_start = pd.Timestamp(start).tz_localize(ET) if pd.Timestamp(start).tzinfo is None else pd.Timestamp(start)
+        visible = self.load_bars(symbol, start, end, sessions, adjusted, minutes)
+        if warmup <= 0:
+            return visible, visible_start
+        days = pd.DatetimeIndex(self.load_calendar()["date"])
+        earlier = days[days < visible_start.tz_localize(None).normalize()]
+        parts: list[pd.DataFrame] = []
+        have, taken = 0, 0
+        while have < warmup and taken < len(earlier):
+            chunk = earlier[max(len(earlier) - taken - 5, 0): len(earlier) - taken]
+            taken += len(chunk)
+            part = self.load_bars(symbol, chunk[0], chunk[-1], sessions, adjusted, minutes)
+            parts.insert(0, part)
+            have += len(part)
+        if not parts:
+            return visible, visible_start
+        return pd.concat([*parts, visible]).sort_index(), visible_start
+
     def _apply_adjustment(self, symbol: str, df: pd.DataFrame) -> pd.DataFrame:
         try:
             daily = self.load_daily(symbol, "1900-01-01", "2200-01-01")
