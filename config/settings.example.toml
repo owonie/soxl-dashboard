@@ -107,3 +107,20 @@ tick = 0.01
 half_spread_ticks = 0.5
 extended_spread_multiple = 3
 slippage_rate = 0.0
+
+[audit]
+split_factor_tol = 0.005     # 판정: 사건일 전후 adj_factor 비의 허용 오차 (±0.5%)
+split_return_sum_tol = 0.02  # 판정: 사건일 SOXS+SOXL 조정 수익률 합의 상한 (2%p)
+split_tol = 0.35             # 보조: 원시 종가 비율이 분할 비율의 ±35% 안인지 (분할일 가격 변동 때문에 폭이 넓어 판정에는 쓰지 않는다)
+max_abs_adj_return = 0.40    # 보조: 사건일 SOXS 조정 수익률 절대값의 상한 (조정이 끊긴 큰 오류만 잡는다)
+
+# 기업 행위 표와 대조해 차이만 보고한다. 판정의 사건일은 표에서 읽는다.
+[[audit.expected_reverse_splits]]
+symbol = "SOXS"
+date = "2026-03-05"
+ratio = 20
+
+[[audit.expected_reverse_splits]]
+symbol = "SOXS"
+date = "2026-07-15"
+ratio = 10
