@@ -13,7 +13,7 @@ from soxl_dash.config import Settings
 from soxl_dash.data.alpaca_client import MarketDataSource
 from soxl_dash.data.refresh import Fetcher, refresh_reference_data
 from soxl_dash.data.retry import RateLimiter, estimate_requests
-from soxl_dash.data.store import Store
+from soxl_dash.data.store import Store, WriteResult
 
 STATE_VERSION = 1
 
@@ -66,19 +66,20 @@ def fetch_month_range(
     now: pd.Timestamp,
     delay: pd.Timedelta,
     out: Callable[[str], None],
-) -> bool:
-    """한 단위를 받아 저장한다. 완전히 지난 달이면 True."""
+) -> tuple[bool, WriteResult]:
+    """한 단위를 받아 저장한다. (완전히 지난 달인가, 쓰기 결과)."""
     end = min(month_end, now - delay)
     rows = 0
     last = "-"
+    written = WriteResult(0, 0)
     if start <= end:
         bars = fetcher.call(lambda: source.fetch_bars(symbol, start, end), lambda df: estimate_requests(len(df)))
         rows = len(bars)
         if rows:
-            store.write_bars(symbol, bars)
+            written = store.write_bars(symbol, bars)
             last = f"{pd.Timestamp(bars['ts'].max()):%Y-%m-%d %H:%M}Z"
     out(f"{symbol} {start:%Y-%m-%d}~{end:%Y-%m-%d} 행 {rows} 마지막 봉 {last}")
-    return now - month_end > delay
+    return now - month_end > delay, written
 
 
 def run_backfill(
@@ -102,7 +103,7 @@ def run_backfill(
             if month in finished:
                 continue
             try:
-                complete = fetch_month_range(source, store, fetcher, symbol, unit_start, month_end, now, delay, out)
+                complete, _ = fetch_month_range(source, store, fetcher, symbol, unit_start, month_end, now, delay, out)
             except Exception as exc:  # noqa: BLE001
                 raise BackfillStopped(f"{symbol} {month} 에서 멈췄습니다: {type(exc).__name__}") from exc
             if complete:
