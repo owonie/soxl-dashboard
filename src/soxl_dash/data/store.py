@@ -1,0 +1,111 @@
+"""Parquet 저장소. 파일을 읽고 쓰는 일은 이 모듈이 한다."""
+from __future__ import annotations
+
+import hashlib
+import os
+import warnings
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from soxl_dash.core.resample import resample_bars
+from soxl_dash.core.sessions import ET, assign_sessions, assign_trading_date
+
+BAR_COLUMNS = ["ts", "open", "high", "low", "close", "volume", "trade_count", "vwap", "feed", "fetched_at"]
+_VALUE_COLUMNS = ["open", "high", "low", "close", "volume", "trade_count", "vwap"]
+DAILY_COLUMNS = ["date", "open", "high", "low", "close", "volume", "adj_close", "adj_factor"]
+HASH_KEY = b"adj_factor_hash"
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    new: int
+    changed: int
+
+
+@dataclass(frozen=True)
+class DailyResult:
+    hash: str
+    previous_hash: str | None
+    changed_hash: bool
+
+
+def _atomic_write(table: pa.Table, path: Path) -> None:
+    """임시 파일에 쓴 뒤 이름을 바꾼다. 중간에 실패해도 기존 파일은 그대로다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        pq.write_table(table, tmp)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def _normalise_bars(df: pd.DataFrame) -> pd.DataFrame:
+    missing = [c for c in BAR_COLUMNS if c not in df.columns]
+    if missing:
+        raise ValueError(f"봉 DataFrame에 열이 없습니다: {missing}")
+    out = df[BAR_COLUMNS].copy()
+    out["ts"] = pd.DatetimeIndex(out["ts"]).tz_convert("UTC").astype("datetime64[ns, UTC]")
+    out["fetched_at"] = pd.DatetimeIndex(out["fetched_at"]).tz_convert("UTC").astype("datetime64[ns, UTC]")
+    for c in ("open", "high", "low", "close", "volume", "vwap"):
+        out[c] = out[c].astype("float64")
+    out["trade_count"] = out["trade_count"].astype("int64")
+    out["feed"] = out["feed"].astype(str)
+    return out
+
+
+class Store:
+    def __init__(self, data_dir: str | Path) -> None:
+        self.root = Path(data_dir)
+
+    # ---- 1분봉 ------------------------------------------------------------
+
+    def _bars_path(self, symbol: str, year: int) -> Path:
+        return self.root / "bars_1m" / f"symbol={symbol}" / f"year={year}" / "part.parquet"
+
+    def _bar_years(self, symbol: str) -> list[int]:
+        base = self.root / "bars_1m" / f"symbol={symbol}"
+        if not base.is_dir():
+            return []
+        return sorted(int(p.name.split("=")[1]) for p in base.glob("year=*") if (p / "part.parquet").is_file())
+
+    def write_bars(self, symbol: str, df: pd.DataFrame) -> WriteResult:
+        bars = _normalise_bars(df)
+        if not (bars["feed"] == "sip").all():
+            raise ValueError("feed 가 sip 인 봉만 저장합니다")
+        new_total = changed_total = 0
+        for year, part in bars.groupby(bars["ts"].dt.year):
+            path = self._bars_path(symbol, int(year))
+            existing = pd.read_parquet(path) if path.is_file() else bars.iloc[0:0]
+            existing = _normalise_bars(existing) if len(existing) else existing
+            combined = pd.concat([existing, part], ignore_index=True)
+            combined = combined.sort_values(["ts", "fetched_at"], kind="stable")
+            final = combined.drop_duplicates("ts", keep="last").reset_index(drop=True)
+            if len(existing):
+                old = existing.drop_duplicates("ts", keep="last").set_index("ts")
+                cur = final.set_index("ts")
+                is_new = ~cur.index.isin(old.index)
+                both = cur.index[~is_new]
+                a = cur.loc[both, _VALUE_COLUMNS].to_numpy(dtype="float64")
+                b = old.loc[both, _VALUE_COLUMNS].to_numpy(dtype="float64")
+                changed = int((a != b).any(axis=1).sum())
+                new = int(is_new.sum())
+            else:
+                new, changed = len(final), 0
+            _atomic_write(pa.Table.from_pandas(final, preserve_index=False), path)
+            new_total += new
+            changed_total += changed
+        return WriteResult(new=new_total, changed=changed_total)
+
+    def last_ts(self, symbol: str) -> pd.Timestamp | None:
+        years = self._bar_years(symbol)
+        if not years:
+            return None
+        ts = pd.read_parquet(self._bars_path(symbol, years[-1]), columns=["ts"])["ts"]
+        return ts.max()
