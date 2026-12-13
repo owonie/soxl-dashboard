@@ -1,0 +1,190 @@
+"""차트 화면. 계산은 panels/ 가 하고 이 파일은 입력을 받아 그린다.
+
+실행: uv run streamlit run src/soxl_dash/ui/app.py
+합성 자료로 보기: SOXL_DASH_DATA_DIR=data_demo (uv run python -m soxl_dash.ui.demo_data data_demo)
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from soxl_dash.config import Settings, load_settings
+from soxl_dash.data.store import Store
+from soxl_dash.panels.bracket import plan_bracket
+from soxl_dash.panels.chart_data import (
+    bar_value_table,
+    compute_chart_data,
+    needs_adjustment,
+    resolve_range,
+    to_markdown,
+    warmup_bars,
+)
+from soxl_dash.ui import chart, view
+
+ET = "America/New_York"
+KST = "Asia/Seoul"
+ROOT = Path(__file__).resolve().parents[3]
+TIMEFRAMES = {"1분": 1, "5분": 5, "15분": 15, "30분": 30, "60분": 60, "일": 0}
+RANGES = {"오늘": "today", "최근 5거래일": "5d", "최근 20거래일": "20d", "날짜 선택": "date"}
+SESSIONS = {"정규장만": ("regular",), "프리·애프터 포함": ("pre", "regular", "after")}
+TF_FROM_SETTINGS = {"1Min": "1분", "5Min": "5분", "15Min": "15분", "30Min": "30분", "60Min": "60분", "1Day": "일"}
+RANGE_FROM_SETTINGS = {"today": "오늘", "5d": "최근 5거래일", "20d": "최근 20거래일"}
+
+
+def load_app_settings() -> Settings:
+    for name in ("settings.toml", "settings.example.toml"):
+        p = ROOT / "config" / name
+        if p.is_file():
+            return load_settings(p)
+    raise FileNotFoundError("config/settings.toml 이 없습니다")
+
+
+@st.cache_data(show_spinner=False)
+def cached_load(data_dir: str, symbol: str, start: str, end: str, sessions: tuple, minutes: int, warmup: int,
+                last_ts: str):
+    """키에 마지막 저장 시각을 넣어, 자료가 갱신되면 캐시가 바뀐다."""
+    store = Store(data_dir)
+    daily = store.load_daily(symbol, "1900-01-01", "2200-01-01")
+    span = daily[(daily.index >= pd.Timestamp(start) - pd.Timedelta(days=30)) & (daily.index <= pd.Timestamp(end))]
+    adjusted = needs_adjustment(span)
+    if minutes == 0:
+        d = store.load_daily(symbol, "1900-01-01", end, adjusted=adjusted)
+        bars = d[["open", "high", "low", "close", "volume"]].copy()
+        bars["vwap"] = float("nan")
+        bars["trade_count"] = 0
+        bars["trading_date"] = bars.index
+        bars["session"] = "regular"
+        bars.index = bars.index.tz_localize(ET)
+        vstart = pd.Timestamp(start).tz_localize(ET)
+        return bars[bars.index >= vstart - pd.Timedelta(days=int(warmup * 1.6) + 7)], vstart, adjusted, daily
+    bars, vstart = store.load_bars_with_warmup(symbol, start, end, sessions, adjusted, minutes, warmup)
+    return bars, vstart, adjusted, daily
+
+
+def draw_symbol(settings: Settings, store: Store, symbol: str, opts: dict, plan, key_suffix: str):
+    cfg = opts["cfg"]
+    last = store.last_ts(symbol)
+    bars, vstart, adjusted, daily = cached_load(
+        str(store.root), symbol, str(opts["start"].date()), str(opts["end"].date()), opts["sessions"],
+        opts["minutes"], warmup_bars(cfg), str(last))
+    if bars[bars.index >= vstart].empty:
+        st.info(f"{symbol}: 선택한 구간에 봉이 없습니다.")
+        return None
+    data = compute_chart_data(bars, vstart, cfg, daily=daily, intraday=opts["minutes"] > 0)
+    overlays, panes, lines = view.build_inputs(data, plan if plan is not None else None, cfg.volume_on)
+    chart.render(data.bars, overlays, panes, lines,
+                 options=chart.ChartOptions(up_color=cfg.up_color, down_color=cfg.down_color,
+                                            key=f"{symbol}-{opts['tf']}-{opts['range']}-{key_suffix}"))
+    note = "조정 가격(역분할일을 넘는 구간)" if adjusted else "원시 가격"
+    st.caption(f"{symbol} · {note}")
+    return data
+
+
+def main() -> None:
+    settings = load_app_settings()
+    cfg0 = settings.chart
+    data_dir = Path(os.environ.get("SOXL_DASH_DATA_DIR", settings.data_dir))
+    if not data_dir.is_absolute():
+        data_dir = ROOT / data_dir
+    st.set_page_config(page_title="SOXL·SOXS 차트", layout="wide")
+    store = Store(data_dir)
+    try:
+        calendar = store.load_calendar()
+    except FileNotFoundError:
+        st.title("SOXL·SOXS 차트")
+        st.warning("저장된 자료가 없습니다. `backfill` 을 먼저 실행하세요. (합성 자료로 보려면 README의 demo_data 를 쓰세요)")
+        st.stop()
+
+    sb = st.sidebar
+    sb.header("보기")
+    symbol = sb.radio("종목", list(settings.symbols), index=list(settings.symbols).index(cfg0.default_symbol), horizontal=True)
+    both = sb.checkbox("두 종목 나란히", value=False)
+    tf_names = list(TIMEFRAMES)
+    tf = sb.selectbox("봉 주기", tf_names, index=tf_names.index(TF_FROM_SETTINGS.get(cfg0.default_timeframe, "5분")))
+    rng_names = list(RANGES)
+    rng = sb.selectbox("기간", rng_names, index=rng_names.index(RANGE_FROM_SETTINGS.get(cfg0.default_range, "최근 5거래일")))
+    trading = pd.DatetimeIndex(calendar["date"])
+    last_day = store.last_ts(symbol)
+    have = trading[trading <= (last_day.tz_convert(ET).tz_localize(None).normalize() if last_day is not None else trading[-1])]
+    picked = sb.date_input("날짜", value=have[-1].date(), min_value=have[0].date(), max_value=have[-1].date()) if rng == "날짜 선택" else None
+    sess_names = list(SESSIONS)
+    sess = sb.radio("세션 범위", sess_names, index=1 if cfg0.include_extended else 0)
+
+    sb.header("지표")
+    sma_on = sb.multiselect("이동평균(단순)", [5, 10, 20, 60, 120, 200], default=list(cfg0.sma))
+    vwap_on = sb.checkbox("VWAP", value=cfg0.vwap_on)
+    anchor = "regular"
+    if vwap_on and sess == "프리·애프터 포함":
+        anchor = "pre" if sb.radio("VWAP 기준점", ["정규장 09:30", "프리마켓 04:00"]) == "프리마켓 04:00" else "regular"
+    boll = sb.checkbox("볼린저 밴드", value=cfg0.bollinger_on)
+    vol = sb.checkbox("거래량", value=cfg0.volume_on)
+    rsi = sb.checkbox(f"RSI({cfg0.rsi_n})", value=cfg0.rsi_on)
+    macd = sb.checkbox(f"MACD({cfg0.macd_fast},{cfg0.macd_slow},{cfg0.macd_signal})", value=cfg0.macd_on)
+    sb.header("기준선")
+    prev_close = sb.checkbox("전일 종가", value=cfg0.prev_close)
+    day_hl = sb.checkbox("당일 고가·저가", value=cfg0.day_high_low)
+    pre_hl = sb.checkbox("프리마켓 고가·저가", value=cfg0.premarket_high_low)
+
+    from dataclasses import replace
+    cfg = replace(cfg0, sma=tuple(sma_on), vwap_on=vwap_on, vwap_anchor=anchor, bollinger_on=boll, volume_on=vol,
+                  rsi_on=rsi, macd_on=macd, prev_close=prev_close, day_high_low=day_hl, premarket_high_low=pre_hl)
+    start, end = resolve_range(have, RANGES[rng], pd.Timestamp(picked) if picked else None)
+    opts = dict(cfg=cfg, start=start, end=end, sessions=SESSIONS[sess], minutes=TIMEFRAMES[tf], tf=tf, range=rng)
+
+    st.title("SOXL·SOXS 차트")
+    last_bar = store.last_ts(symbol)
+    if last_bar is not None:
+        st.caption(f"마지막 봉: {last_bar.tz_convert(KST):%Y-%m-%d %H:%M} KST ({last_bar.tz_convert(ET):%Y-%m-%d %H:%M} ET) · 출처: 저장소(SIP 확정)")
+
+    with st.expander("진입가로 익절·손절 가격 보기", expanded=False):
+        c1, c2, c3, c4 = st.columns(4)
+        order_krw = c1.number_input("주문 금액(원)", value=settings.order.amount_krw, step=100_000)
+        usd_krw = c2.number_input("환율(가정, 원/달러)", value=float(settings.order.usd_krw), step=10.0)
+        if "entry" not in st.session_state:
+            st.session_state.entry = 0.0
+        if c4.button("현재가로", help="마지막 확정 봉의 종가를 넣습니다"):
+            recent = store.load_bars(symbol, have[-1], have[-1], sessions=("pre", "regular", "after"))
+            if len(recent):
+                st.session_state.entry = round(float(recent["close"].iloc[-1]), 2)
+        entry = c3.number_input("진입가(달러)", min_value=0.0, step=0.01, key="entry", format="%.2f")
+        plan = None
+        if entry > 0:
+            plan = plan_bracket(entry, order_krw, usd_krw, settings.order.stop_loss, settings.order.take_profits)
+            st.write(f"예산 {plan.budget_usd:,.2f}달러 → **{plan.shares}주** ({plan.amount_usd:,.2f}달러, 남는 돈 {plan.leftover_usd:,.2f}달러). 환율은 가정입니다.")
+            st.write(f"손절가 {plan.stop_price:,.2f}달러 (-{plan.stop * 100:.1f}%)")
+            if plan.shares:
+                st.dataframe(pd.DataFrame([{
+                    "익절 폭": f"+{t.pct * 100:g}%", "익절가(달러)": t.price, "왕복 비용(달러)": round(t.cost_usd, 2),
+                    "왕복 비용(bp)": round(t.cost_bp, 1), "손익분기 승률": f"{t.breakeven_win_rate * 100:.1f}%"}
+                    for t in plan.take_profits]), hide_index=True)
+                st.caption("비용은 수수료 0.1%, 스프레드 1틱(가정), 매도 수수료를 반영한 값입니다. 주문은 증권사 앱에서 직접 냅니다.")
+            else:
+                st.warning("이 예산으로는 1주도 살 수 없습니다.")
+
+    symbols = list(settings.symbols) if both else [symbol]
+    cols = st.columns(len(symbols))
+    datas = {}
+    for col, sym in zip(cols, symbols):
+        with col:
+            datas[sym] = draw_symbol(settings, store, sym, opts, plan if sym == symbol else None, "x2" if both else "x1")
+
+    st.subheader("값 조회")
+    cur = datas.get(symbol)
+    if cur is not None and len(cur.bars):
+        lastbar = cur.bars.index[-1].tz_convert(KST)
+        d = st.date_input("날짜(KST)", value=lastbar.date(), key="lookup_date")
+        t = st.time_input("시각(KST)", value=lastbar.time(), key="lookup_time")
+        at = pd.Timestamp.combine(d, t).tz_localize(KST).tz_convert(ET)
+        try:
+            table = bar_value_table(cur, at)
+            st.caption(f"{symbol} {tf}봉 · {table.attrs['kst']} KST ({table.attrs['et']} ET)")
+            st.dataframe(table, hide_index=True)
+            st.code(to_markdown(table, symbol, tf), language="markdown")
+        except ValueError:
+            st.info("그 시각 이전에 보이는 봉이 없습니다. 기간을 넓혀 보세요.")
+
+
+main()

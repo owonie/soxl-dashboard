@@ -191,3 +191,16 @@ def test_range_unknown_choice_or_empty_calendar():
         resolve_range(DAYS, "week")
     with pytest.raises(ValueError):
         resolve_range(DAYS[:0], "5d")
+
+
+from soxl_dash.panels.chart_data import needs_adjustment
+
+
+def test_needs_adjustment_only_when_factor_jumps_inside_the_span():
+    idx = pd.to_datetime(["2026-03-03", "2026-03-04", "2026-03-05", "2026-03-06"])
+    split = pd.DataFrame({"adj_factor": [20.0, 20.0, 1.0, 1.0]}, index=idx)
+    assert needs_adjustment(split) is True
+    small = pd.DataFrame({"adj_factor": [1.002, 1.002, 1.0, 1.0]}, index=idx)  # 배당 정도의 변화
+    assert needs_adjustment(small) is False
+    assert needs_adjustment(split.iloc[2:]) is False  # 분할일 이후만 보면 필요 없다
+    assert needs_adjustment(split.iloc[0:0]) is False

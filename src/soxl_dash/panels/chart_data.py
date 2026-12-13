@@ -172,3 +172,11 @@ def resolve_range(trading_dates, choice: str, picked: pd.Timestamp | None = None
         raise ValueError(f"알 수 없는 기간: {choice}")
     n = _RANGE_DAYS[choice]
     return days[max(len(days) - n, 0)], days[-1]
+
+
+def needs_adjustment(daily_span: pd.DataFrame, threshold: float = 0.2) -> bool:
+    """읽는 기간 안에 분할로 보이는 조정 계수의 큰 변화(기본 20% 초과)가 있으면 True. 배당 정도의 변화는 무시한다."""
+    if len(daily_span) < 2:
+        return False
+    jump = daily_span["adj_factor"].pct_change().abs()
+    return bool((jump > threshold).any())
