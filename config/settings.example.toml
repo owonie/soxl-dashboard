@@ -29,8 +29,8 @@ default_range = "5d"         # today | 5d | 20d
 include_extended = true
 sma = [5, 20, 60, 120]
 ema = []
-up_color = "#e03131"         # 한국식: 상승 빨강
-down_color = "#1971c2"       # 하락 파랑
+up_color = "#ef6b6b"         # 한국식: 상승 빨강 (어두운 배경용으로 채도를 낮춤)
+down_color = "#5b9bd5"       # 하락 파랑
 warmup_multiple = 5          # 지표를 보이는 구간보다 5n봉 앞에서부터 계산
 
 [chart.vwap]

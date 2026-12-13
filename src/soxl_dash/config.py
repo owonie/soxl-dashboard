@@ -111,12 +111,51 @@ class AuditSettings:
 
 
 @dataclass(frozen=True)
+class ChartSettings:
+    default_symbol: str = "SOXL"
+    default_timeframe: str = "5Min"
+    default_range: str = "5d"
+    include_extended: bool = True
+    sma: tuple[int, ...] = (5, 20, 60, 120)
+    ema: tuple[int, ...] = ()
+    up_color: str = "#ef6b6b"
+    down_color: str = "#5b9bd5"
+    warmup_multiple: int = 5
+    vwap_on: bool = True
+    vwap_anchor: str = "regular"
+    bollinger_on: bool = False
+    bollinger_n: int = 20
+    bollinger_k: float = 2.0
+    rsi_on: bool = True
+    rsi_n: int = 14
+    macd_on: bool = True
+    macd_fast: int = 12
+    macd_slow: int = 26
+    macd_signal: int = 9
+    volume_on: bool = True
+    prev_close: bool = True
+    day_high_low: bool = True
+    premarket_high_low: bool = False
+    timeframes: tuple[str, ...] = ("1Min", "5Min", "15Min", "30Min", "60Min", "1Day")
+
+
+@dataclass(frozen=True)
+class OrderSettings:
+    amount_krw: int = 1_000_000
+    usd_krw: float = 1500.0
+    stop_loss: float = 0.034
+    take_profits: tuple[float, ...] = (0.06, 0.10, 0.15)
+
+
+@dataclass(frozen=True)
 class Settings:
     symbols: tuple[str, ...]
     data_dir: Path
     history_start: str
     alpaca: AlpacaSettings
     audit: AuditSettings
+    chart: ChartSettings = ChartSettings()
+    order: OrderSettings = OrderSettings()
 
 
 def load_settings(path: str | Path = "config/settings.toml") -> Settings:
@@ -132,6 +171,44 @@ def load_settings(path: str | Path = "config/settings.toml") -> Settings:
     expected = tuple(
         ExpectedSplit(e["symbol"], e["date"], float(e["ratio"]))
         for e in aud.get("expected_reverse_splits", [])
+    )
+    ch = raw.get("chart", {})
+    cd = ChartSettings()
+    vw, bb, rs, mc = ch.get("vwap", {}), ch.get("bollinger", {}), ch.get("rsi", {}), ch.get("macd", {})
+    lines = ch.get("lines", {})
+    od = raw.get("order", {})
+    od_d = OrderSettings()
+    chart = ChartSettings(
+        default_symbol=ch.get("default_symbol", cd.default_symbol),
+        default_timeframe=ch.get("default_timeframe", cd.default_timeframe),
+        default_range=ch.get("default_range", cd.default_range),
+        include_extended=bool(ch.get("include_extended", cd.include_extended)),
+        sma=tuple(int(x) for x in ch.get("sma", cd.sma)),
+        ema=tuple(int(x) for x in ch.get("ema", cd.ema)),
+        up_color=ch.get("up_color", cd.up_color),
+        down_color=ch.get("down_color", cd.down_color),
+        warmup_multiple=int(ch.get("warmup_multiple", cd.warmup_multiple)),
+        vwap_on=bool(vw.get("on", cd.vwap_on)),
+        vwap_anchor=vw.get("anchor", cd.vwap_anchor),
+        bollinger_on=bool(bb.get("on", cd.bollinger_on)),
+        bollinger_n=int(bb.get("n", cd.bollinger_n)),
+        bollinger_k=float(bb.get("k", cd.bollinger_k)),
+        rsi_on=bool(rs.get("on", cd.rsi_on)),
+        rsi_n=int(rs.get("n", cd.rsi_n)),
+        macd_on=bool(mc.get("on", cd.macd_on)),
+        macd_fast=int(mc.get("fast", cd.macd_fast)),
+        macd_slow=int(mc.get("slow", cd.macd_slow)),
+        macd_signal=int(mc.get("signal", cd.macd_signal)),
+        prev_close=bool(lines.get("prev_close", cd.prev_close)),
+        day_high_low=bool(lines.get("day_high_low", cd.day_high_low)),
+        premarket_high_low=bool(lines.get("premarket_high_low", cd.premarket_high_low)),
+        timeframes=tuple(ch.get("timeframes", cd.timeframes)),
+    )
+    order = OrderSettings(
+        amount_krw=int(od.get("amount_krw", od_d.amount_krw)),
+        usd_krw=float(od.get("usd_krw", od_d.usd_krw)),
+        stop_loss=float(od.get("stop_loss", od_d.stop_loss)),
+        take_profits=tuple(float(x) for x in od.get("take_profits", od_d.take_profits)),
     )
     alpaca_defaults = AlpacaSettings()
     audit_defaults = AuditSettings()
@@ -153,4 +230,6 @@ def load_settings(path: str | Path = "config/settings.toml") -> Settings:
             max_abs_adj_return=float(aud.get("max_abs_adj_return", audit_defaults.max_abs_adj_return)),
             expected_reverse_splits=expected,
         ),
+        chart=chart,
+        order=order,
     )

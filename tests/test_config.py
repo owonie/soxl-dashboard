@@ -151,3 +151,14 @@ def test_example_settings_load():
         ("SOXS", "2026-03-05", 20.0),
         ("SOXS", "2026-07-15", 10.0),
     ]
+
+
+def test_example_settings_chart_and_order_sections():
+    s = load_settings(ROOT / "config" / "settings.example.toml")
+    c = s.chart
+    assert c.sma == (5, 20, 60, 120) and c.default_timeframe == "5Min" and c.include_extended is True
+    assert (c.rsi_n, c.macd_fast, c.macd_slow, c.macd_signal) == (14, 12, 26, 9)
+    assert (c.bollinger_n, c.bollinger_k, c.bollinger_on) == (20, 2.0, False)
+    assert c.vwap_on and c.vwap_anchor == "regular" and c.warmup_multiple == 5
+    assert s.order.amount_krw == 1_000_000 and s.order.usd_krw == 1500 and s.order.stop_loss == 0.034
+    assert s.order.take_profits == (0.06, 0.10, 0.15)
