@@ -1,0 +1,109 @@
+# config/settings.toml 로 복사해서 쓴다. 코드에 숫자를 쓰지 않고 여기서 바꾼다.
+# 비밀 값은 넣지 않는다. 키는 .env 에 둔다.
+
+[general]
+symbols = ["SOXL", "SOXS"]
+market_timezone = "America/New_York"
+display_timezone = "Asia/Seoul"
+data_dir = "data"
+history_start = "2016-01-01"
+
+[order]
+amount_krw = 1_000_000
+usd_krw = 1500               # 가정. 화면에서 바꿀 수 있다
+stop_loss = 0.034
+take_profits = [0.06, 0.10, 0.15]
+
+[sessions]
+pre_open = "04:00"           # ET
+regular_open = "09:30"
+after_end = "20:00"
+broker_order_end = "19:30"   # 카카오페이증권 애프터마켓 주문 마감 (ET 환산)
+show_overnight = false
+
+[chart]
+default_symbol = "SOXL"
+default_timeframe = "5Min"
+timeframes = ["1Min", "5Min", "15Min", "30Min", "60Min", "1Day"]
+default_range = "5d"         # today | 5d | 20d
+include_extended = true
+sma = [5, 20, 60, 120]
+ema = []
+up_color = "#e03131"         # 한국식: 상승 빨강
+down_color = "#1971c2"       # 하락 파랑
+warmup_multiple = 5          # 지표를 보이는 구간보다 5n봉 앞에서부터 계산
+
+[chart.vwap]
+on = true
+anchor = "regular"           # regular(09:30) | pre(04:00)
+
+[chart.bollinger]
+on = false
+n = 20
+k = 2.0
+
+[chart.rsi]
+on = true
+n = 14
+
+[chart.macd]
+on = true
+fast = 12
+slow = 26
+signal = 9
+
+[chart.lines]
+prev_close = true
+day_high_low = true
+premarket_high_low = false
+
+[today]
+range_lookback_days = 60
+dollar_volume_lookback_days = 20
+atr_n = 14
+trend_n = 20
+vol_n = 20
+vol_lookback_days = 252
+min_sample = 30              # 이보다 작으면 "표본 부족"
+
+[alpaca]
+requests_per_minute = 120    # 무료 한도 200 안에서 여유를 둔다
+page_limit = 10000
+sip_delay_minutes = 16       # 무료 플랜은 최근 15분의 SIP 를 못 받는다
+refetch_days = 3             # 증분 갱신 때 다시 받는 거래일 수
+max_retries = 5
+
+[live]
+auto_refresh = true
+poll_seconds = 10
+max_calls_per_minute = 60
+stale_warning_minutes = 5
+use_stream = false
+
+# 비용 시나리오. 판정에 쓰는 값은 preregistration.toml 이 우선한다.
+[cost.kakaopay]
+commission_rate = 0.001      # 편도 0.1%
+min_commission = 0.01
+sec_fee_rate = 0.0000206     # 매도 금액의 0.00206%
+tick = 0.01
+half_spread_ticks = 0.5
+extended_spread_multiple = 3 # 프리·애프터 스프레드 배수 (가정)
+slippage_rate = 0.0
+
+[cost.domestic_standard]
+commission_rate = 0.0025
+min_commission = 0.0
+sec_fee_rate = 0.0000206
+tick = 0.01
+half_spread_ticks = 0.5
+extended_spread_multiple = 3
+slippage_rate = 0.0
+
+[cost.zero_commission]
+commission_rate = 0.0
+min_commission = 0.0
+sec_fee_rate = 0.0000206
+tick = 0.01
+half_spread_ticks = 0.5
+extended_spread_multiple = 3
+slippage_rate = 0.0
