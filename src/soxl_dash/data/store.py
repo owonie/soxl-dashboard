@@ -103,6 +103,13 @@ class Store:
             changed_total += changed
         return WriteResult(new=new_total, changed=changed_total)
 
+    def load_all_bars_raw(self, symbol: str) -> pd.DataFrame:
+        """중복 제거 없이 저장된 1분봉 전체(감사용). 열은 BAR_COLUMNS."""
+        frames = [pd.read_parquet(self._bars_path(symbol, y)) for y in self._bar_years(symbol)]
+        if not frames:
+            return pd.DataFrame({c: pd.Series(dtype="float64") for c in BAR_COLUMNS})
+        return pd.concat(frames, ignore_index=True)
+
     def last_ts(self, symbol: str) -> pd.Timestamp | None:
         years = self._bar_years(symbol)
         if not years:
