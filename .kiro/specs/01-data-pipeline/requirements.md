@@ -40,7 +40,7 @@ SOXL·SOXS의 과거 분봉을 Alpaca에서 받아 Mac의 로컬 저장소에 �
 3. WHEN 중단된 백필을 다시 실행하면, THE Data_Pipeline SHALL 끝난 단위를 건너뛰고 나머지만 받는다.
 4. THE Data_Pipeline SHALL 응답에 `next_page_token`이 없을 때까지 이어 받는다.
 5. THE Data_Pipeline SHALL 분당 요청 수를 설정값(기본 120) 이하로 유지한다.
-6. IF 응답이 429이면, THEN THE Data_Pipeline SHALL 응답 헤더가 알려 준 시간만큼 기다린 뒤 같은 요청을 다시 보낸다.
+6. IF SDK의 자체 재시도 뒤에도 429이면, THEN THE Data_Pipeline SHALL 응답 헤더의 재설정 시각까지 기다린 뒤 그 단위를 다시 받는다.
 7. IF 응답이 5xx이거나 연결이 끊기면, THEN THE Data_Pipeline SHALL 지수 백오프로 최대 5회 다시 시도하고, 그래도 실패하면 어느 단위에서 멈췄는지 알리고 끝낸다.
 8. WHILE 백필이 진행되는 동안, THE Data_Pipeline SHALL 단위마다 종목, 기간, 받은 행 수, 마지막 봉 시각을 출력한다.
 9. THE Data_Pipeline SHALL 그 달이 완전히 지났고(현재 시각이 그 달의 끝에서 16분 넘게 지남) 마지막 요청의 `end`가 그 달의 끝 이후였을 때만 그 단위를 끝난 것으로 기록한다. 진행 중인 달은 끝난 것으로 기록하지 않으며, 그 뒤의 구간은 `update`가 마지막 저장 시각부터 이어 받는다.

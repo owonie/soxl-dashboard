@@ -50,7 +50,12 @@ GET https://data.alpaca.markets/v2/stocks/bars
 
 - 결과는 종목 순서 다음에 시각 순서로 온다. 첫 페이지가 SOXL만으로 찰 수 있다
 - 더 남아 있어도 `limit`보다 적게 올 수 있다. 반드시 `next_page_token`이 없는지로 끝을 판단한다
-- alpaca-py는 페이지를 이어 받아 준다(확인 필요). 감싼 함수에서 받은 행 수와 마지막 시각을 로그로 남긴다
+- alpaca-py 0.45.0은 `get_stock_bars` 안에서 `next_page_token`이 없어질 때까지 스스로 이어 받는다. `limit`을 지정하지 않으면 페이지 크기 10,000을 자동으로 쓴다. `StockBarsRequest`에는 `page_token` 필드가 없어서 공개 API로는 페이지 단위로 호출할 수 없다. 설치한 소스(`common/rest.py`의 `_get_marketdata`)에서 확인했다
+- 429와 504는 SDK가 3초 간격으로 3번 다시 보낸 뒤(요청은 모두 4번) `APIError`를 던진다. `e.status_code`와 `e.response.headers`(`X-RateLimit-*`)를 읽을 수 있다. 그 밖의 5xx는 다시 보내지 않고 바로 `APIError`다. `e.code`와 `e.message`는 응답 본문을 JSON으로 읽다가 실패할 수 있으므로 쓰지 않는다
+- `requests`의 연결 오류와 시간 초과는 `APIError`로 감싸지지 않고 그대로 올라온다. 일시 오류로 따로 분류해야 한다
+- 클라이언트 생성자에는 재시도 설정 인자가 없다(`RESTClient` 부모에만 있고 `StockHistoricalDataClient`는 노출하지 않는다). 비공개 속성은 건드리지 않는다
+- 다시 받을 때는 종목·월 한 단위를 SDK 호출 한 번으로 받고, 실패하면 그 단위를 처음부터 다시 받는다
+- 429 뒤의 대기 시간은 `X-RateLimit-Reset` 헤더로 정한다. 헤더가 없거나 해석할 수 없으면 지수 백오프다. `?` 헤더 값의 형식(Unix 시각인지 남은 초인지)은 문서로 확인하지 못했으므로 두 가지를 모두 해석하고, 실제 429를 받으면 기록한다
 
 오류 코드: 400 파라미터 오류, 401 인증 실패, 403 구독 범위 밖, 429 호출 한도, 500 서버 오류.
 
@@ -128,7 +133,7 @@ df = client.get_stock_bars(req).df   # 인덱스 (symbol, timestamp[UTC]), 열 o
 GET https://paper-api.alpaca.markets/v2/calendar?start=2016-01-01&end=2027-12-31
 ```
 
-1970~2029년의 거래일과 개장·폐장 시각을 준다. 조기 폐장이 반영되어 있다. 시세 API가 아니라 Trading API 주소다(alpaca-py에서는 `TradingClient.get_calendar`). 결과를 `data/calendar.parquet`에 저장하고 한 달에 한 번 새로 받는다.
+1970~2029년의 거래일과 개장·폐장 시각을 준다. 조기 폐장이 반영되어 있다. 시세 API가 아니라 Trading API 주소다(alpaca-py에서는 `TradingClient.get_calendar`). alpaca-py 0.45.0의 `Calendar` 모델에서 `open`, `close`는 시간대 없는 `datetime`이고 값은 ET 현지 시각(`HH:MM`을 읽은 것)이다. UTC로 바꿀 때는 `America/New_York`으로 해석한다. `session_open`, `session_close`는 `HHMM` 문자열이다. 결과를 `data/calendar.parquet`에 저장하고 한 달에 한 번 새로 받는다.
 
 ## 8. 기업 행위
 

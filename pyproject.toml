@@ -1,0 +1,27 @@
+[project]
+name = "soxl-dash"
+version = "0.1.0"
+description = "SOXL/SOXS local dashboard"
+requires-python = ">=3.12"
+dependencies = [
+    "alpaca-py>=0.45.0",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/soxl_dash"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

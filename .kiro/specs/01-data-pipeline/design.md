@@ -32,24 +32,36 @@ config.py: Settings(설정), Credentials(키)
 ### 3.1 `config.py`
 
 - `load_settings(path="config/settings.toml") -> Settings`. 파일이 없으면 `SettingsMissing` 예외를 던지고, `cli`가 `settings.example.toml` 복사 안내를 출력한다(1.4). `tomllib` 사용.
-- `load_credentials(env_path=".env") -> Credentials`. `.env`를 직접 파싱한다(`KEY=VALUE` 줄, `#` 주석). python-dotenv를 쓰지 않는다. 두 키 중 빠진 변수 이름을 담은 `MissingCredentials`를 던진다. 예외 메시지와 `repr`에 값을 넣지 않는다(1.3). `Credentials.__repr__`은 `Credentials(***)`다.
+- `parse_env(text) -> dict[str, str]`와 `load_credentials(env_path=".env", environ=os.environ) -> Credentials`. `.env`를 직접 파싱하고 python-dotenv를 쓰지 않는다. 규칙은 다음과 같다.
+  - `KEY=VALUE` 한 줄에 하나. `#`으로 시작하는 줄과 빈 줄은 무시한다
+  - 키와 값 앞뒤 공백은 지운다. 값 양끝의 짝이 맞는 따옴표(`"` 또는 `'`) 한 쌍만 제거한다. 값 중간의 `#`은 주석으로 보지 않는다
+  - 변수 치환(`$VAR`, `${VAR}`)은 하지 않는다. `=`가 없는 줄은 무시한다
+  - 이미 설정된 환경 변수가 `.env`보다 우선한다. `.env`는 비어 있거나 없는 항목만 채운다
+  - 파싱 오류, 예외 메시지, `repr`, 로그 어디에도 값을 쓰지 않는다. `Credentials.__repr__`은 `Credentials(***)`다
+- 두 키 중 빠진(또는 빈) 변수 이름을 담은 `MissingCredentials`를 던진다.
 - 키 검사는 `backfill`, `update`가 시작할 때만 한다(1.2, 1.5). `audit`와 테스트는 `load_credentials`를 부르지 않는다.
 
 ### 3.2 `data/retry.py` (alpaca를 가져오지 않는다)
 
 | 함수 | 역할 |
 |---|---|
-| `RateLimiter(per_minute, clock, sleep)` | 슬라이딩 윈도우로 분당 호출 수 제한(2.5). `clock`, `sleep`을 주입해 테스트에서 가상 시간을 쓴다 |
-| `call_with_retry(fn, max_retries, sleep, classify)` | `classify(exc)`가 `("rate_limit", wait_seconds)`, `("transient", None)`, `("fatal", None)`을 돌려준다. rate_limit은 `wait_seconds`만큼 기다려 같은 요청을 재시도(2.6), transient는 1, 2, 4, 8, 16초 백오프로 최대 5회(2.7), 그래도 실패하면 `RetryExhausted` |
-| `fetch_all_pages(fetch_page)` | `fetch_page(token) -> (rows, next_token)`을 `next_token`이 없을 때까지 반복(2.4). 행이 `limit`보다 적게 와도 끝으로 보지 않는다 |
+| `RateLimiter(per_minute, clock, sleep)` | 분당 요청 수 제한(2.5). 한 단위를 받은 뒤 `record(estimated_requests)`로 알리고, 다음 단위 전에 `wait()`가 필요한 만큼 쉰다. `clock`, `sleep`을 주입해 가상 시간으로 테스트한다 |
+| `estimate_requests(rows)` | `rows // 10000 + 1`. SDK가 페이지를 안에서 이어 받아 요청 수를 알 수 없으므로 받은 행 수로 추정한다 |
+| `call_with_retry(fn, classify, max_retries=5, sleep, now)` | `fn()`이 예외를 던지면 `classify(exc)`로 `RetryDecision`을 받는다. `rate_limit(wait_seconds | None)`은 그만큼 기다린 뒤 같은 호출을 다시 한다(2.6). `wait_seconds`가 `None`이거나 `transient`면 1, 2, 4, 8, 16초 지수 백오프(2.7). `fatal`은 바로 다시 던진다. 두 종류를 합쳐 최대 `max_retries`번 다시 하고, 넘으면 `RetryExhausted`(원인 예외를 연결) |
+| `parse_reset_wait(headers, now) -> float \| None` | `X-RateLimit-Reset`을 해석한다. 값이 1e9 이상이면 Unix 시각으로 보고 `값 − now`, 아니면 남은 초로 본다. 숫자가 아니거나 없으면 `None`. 대기는 0초 이상 120초 이하로 자른다 |
+
+우리 쪽 루프는 단위 루프(`backfill`)와 위의 재시도뿐이다. 페이지 루프는 두지 않는다.
 
 ### 3.3 `data/alpaca_client.py`
 
-`MarketDataSource` 프로토콜(`fetch_bars`, `fetch_daily`, `fetch_calendar`, `fetch_corporate_actions`)을 정의하고, `AlpacaSource`가 구현한다. 반환은 항상 우리 스키마의 DataFrame이다(`ts` UTC, `open ... vwap`, `feed`, `fetched_at`). 나머지 코드는 프로토콜만 안다. 테스트는 `FakeSource`를 쓴다(9.1, 9.3).
+`MarketDataSource` 프로토콜(`fetch_bars(symbol, start, end)`, `fetch_daily(symbol, adjustment)`, `fetch_calendar(start, end)`, `fetch_corporate_actions(symbols, start)`)을 정의하고 `AlpacaSource`가 구현한다. 반환은 항상 우리 스키마의 DataFrame이다(`ts` UTC, `open ... vwap`, `feed`, `fetched_at`). 나머지 코드는 프로토콜만 안다. 기능 테스트는 `FakeSource`를 쓰고 SDK 동작은 계약 테스트가 따로 고정한다(9.1, 9.3).
 
-- 일봉의 `date`는 알파카 `t`를 ET로 바꾼 날짜다.
-- `fetch_bars`는 `feed=sip`, `adjustment=raw`, `limit=10000`, `sort=asc`로 고정하고 `end`가 현재 16분 전보다 늦으면 잘라 낸다.
-- `?` alpaca-py가 페이지를 알아서 이어 받는지, 429 응답 헤더를 예외로 노출하는지는 확인하지 못했다. 첫 작업(Task 1)에서 설치한 SDK의 소스를 읽고 정한다. 페이지 이어 받기를 우리가 직접 하려면 `fetch_all_pages` 뒤에 SDK의 낮은 수준 호출을 두거나 httpx를 쓴다. 후자는 새 의존성이라 확인을 받는다.
+- `fetch_bars`는 종목·월 한 단위를 SDK 호출 한 번(`get_stock_bars`, `limit` 지정 없음)으로 받는다. `feed=sip`, `adjustment=raw`, `sort=asc`로 고정하고 `end`가 현재 16분 전보다 늦으면 잘라 낸다. 페이지 이어 받기는 SDK가 한다
+- 일봉의 `date`는 알파카 `t`를 ET로 바꾼 날짜다. 캘린더의 `open`, `close`는 시간대 없는 ET 현지 시각이므로 `America/New_York`으로 해석해 UTC로 바꾼다. 기업 행위는 `CorporateActionsClient.get_corporate_actions`로 받아 `symbol, type, ex_date, process_date, old_rate, new_rate, raw_json`으로 평탄화한다
+- `classify(exc)`: `APIError`는 `status_code`만 읽는다. 429이면 `rate_limit(parse_reset_wait(e.response.headers))`, 504와 그 밖의 5xx는 `transient`, 401·403·400 같은 그 밖의 4xx는 `fatal`이다. `requests.exceptions.ConnectionError`, `Timeout` 등 `RequestException`은 SDK가 감싸지 않으므로 `transient`로 본다. `e.code`와 `e.message`는 읽지 않는다
+- SDK의 비공개 속성(`_get_marketdata`, `_session`, `_retry` 등)은 쓰지 않고 httpx도 추가하지 않는다
+- SDK가 429를 3초 간격으로 3번 다시 보내므로(요청 4번), 우리 쪽 429 대기는 그 뒤에도 429일 때만 일어난다. 단위 중간에 `APIError`가 오면 그 단위를 처음부터 다시 받는다
+- **계약 테스트.** `requests.Session.request`를 가짜로 바꿔 잠근 SDK 버전(0.45.0)의 동작을 고정한다: ① `next_page_token`이 있는 첫 페이지와 없는 두 번째 페이지를 이어 받는다, ② 429가 계속되면 4번 요청한 뒤 `APIError`가 나오고 `status_code`와 `response.headers`를 읽을 수 있다, ③ 500은 한 번만 요청하고 바로 `APIError`다, ④ `ConnectionError`는 감싸지지 않는다. SDK를 올려서 이 테스트가 깨지면 `classify`를 다시 본다. 3초 대기는 `time.sleep`을 가짜로 바꿔 건너뛴다
 
 ### 3.4 `core/sessions.py`
 
@@ -105,7 +117,7 @@ def assign_sessions(index_et: pd.DatetimeIndex, calendar: pd.DataFrame) -> np.nd
 1. 월 단위 목록을 만든다. 각 단위의 `start`는 그 달 1일 00:00 UTC(첫 달은 `--start`), `end`는 다음 달 1일 00:00 UTC에서 1초를 뺀 시각이다. 알파카의 `end`가 양 끝 포함이라서다.
 2. `data/_state/backfill.json`(`{"version": 1, "done": {"SOXL": ["2016-01", ...]}}`)의 완료 단위는 건너뛴다(2.3).
 3. 요청 `end`를 `min(end, now − 16분)`으로 자른다. 자르지 않은 `end`로 받았을 때만, 그리고 `now`가 그 달의 끝에서 16분 넘게 지났을 때만 완료로 기록한다(2.9). 상태 파일은 임시 파일을 거쳐 교체한다.
-4. 단위마다 `종목 기간 행수 마지막봉시각`을 한 줄 출력한다(2.8). `RetryExhausted`가 나면 멈춘 종목·월을 출력하고 종료 코드 1로 끝낸다(2.7).
+4. 단위 하나는 `call_with_retry`로 받고, 끝난 뒤 `RateLimiter.record(estimate_requests(행수))`로 요청 수를 알린다(2.5). 단위마다 `종목 기간 행수 마지막봉시각`을 한 줄 출력한다(2.8). `RetryExhausted`가 나면 멈춘 종목·월을 출력하고 종료 코드 1로 끝낸다(2.7).
 5. 끝에서 일봉(raw, all), 캘린더, 기업 행위도 받아 저장한다(4.1, 4.4, 5.1). 캘린더 범위는 `history_start`부터 다음 해 12월 31일이다.
 
 **증분 갱신.**
@@ -137,13 +149,17 @@ def assign_sessions(index_et: pd.DatetimeIndex, calendar: pd.DataFrame) -> np.nd
 | 분 단위 일관성 | 정보 | 두 종목 1분 수익률 부호가 반대인 비율 |
 | 이상값 | 정보 | 1분 수익률 절대값 > 10%인 봉 목록 |
 
-**역분할 판정 (문서에 없던 기준이라 제안값을 둔다).** 사건 날짜와 비율은 설정의 `[audit.reverse_splits]`(SOXS 2026-03-05 비율 20, 2026-07-15 비율 10)에서 읽고, 기업 행위 표와 일치하는지도 보고한다. 사건일 E에 대해 다음을 모두 만족하면 통과다.
+**역분할 판정.** 사건일은 기업 행위 표(`corporate_actions.parquet`)에서 읽는다. 표에 SOXS의 `reverse_split`이 하나도 없으면 실패다(검사할 수 없다). 설정의 기대 사건(SOXS 2026-03-05 비율 20, 2026-07-15 비율 10)과 날짜나 비율이 다르거나 빠진 것이 있으면 보고서에 차이를 나열한다. 이 차이 자체는 실패가 아니다. 사건일 E는 표의 `ex_date` 이후 첫 거래일이고, 비율 R은 표의 `old_rate`, `new_rate` 가운데 큰 값을 작은 값으로 나눈 것이다. 다음 두 검사를 모두 통과해야 통과다.
 
-- 원시 종가 비율 `close(E−1) / close(E)`가 비율 × (1 ± `split_tol`) 안에 있다. 기본 `split_tol = 0.35`. 3배 인버스 ETF의 하루 변동(±30% 안팎)을 허용하는 값이다
-- E의 조정 수익률 `adj_close(E)/adj_close(E−1) − 1`의 절대값이 `max_abs_adj_return` 이하다. 기본 0.40
-- 사건 전후 5거래일의 원시 종가, `adj_factor`, 조정 수익률을 표로 출력한다(8.3)
+1. **조정 계수 비.** `adj_factor(E−1) / adj_factor(E)`가 R의 ±0.5% 이내다. 기대는 20과 10이다.
+2. **두 종목의 조정 수익률 합.** E에서 `|ret_adj(SOXS) + ret_adj(SOXL)| ≤ 2%p`다. 3배와 −3배 상품이라 정상이면 합이 0 근처이고, 한쪽의 조정이 빠지면 합이 크게 벗어난다.
 
-`?` 임계값 0.35와 0.40은 내가 정한 값이고 실제 SOXS 자료로 확인하지 않았다. 감사의 첫 실행에서 실제 값을 본 뒤 `config/settings.toml`에서 조정할 수 있다. 다만 기준을 바꾸면 이유를 관문 기록에 적는다.
+보조 검사(판정에는 쓰지 않고 값만 보고한다):
+
+- `split_tol = 0.35`: 원시 종가 비율 `close(E−1)/close(E)`가 R의 ±35% 안인지 본다. 분할일의 가격 변동 때문에 폭이 넓어 조정 계수가 20% 틀려도 통과하므로 판정에는 쓰지 않는다
+- `max_abs_adj_return = 0.40`: E의 SOXS 조정 수익률 절대값의 상한이다. 조정이 끊기면 수익률이 −95%나 +1,900%로 튀므로 큰 오류만 잡는 거친 검사다
+
+사건 전후 5거래일의 원시 종가, `adj_factor`, 조정 수익률은 두 종목 모두 표로 출력한다(8.3).
 
 수동 항목(5거래일 증권사 일봉 대조)은 자동으로 못 하므로 보고서 끝에 체크박스와 입력란으로 남긴다.
 
@@ -151,23 +167,25 @@ def assign_sessions(index_et: pd.DatetimeIndex, calendar: pd.DataFrame) -> np.nd
 
 ```toml
 [audit]
-split_tol = 0.35
-max_abs_adj_return = 0.40
+split_factor_tol = 0.005       # 판정: 사건일 전후 adj_factor 비의 허용 오차 (±0.5%)
+split_return_sum_tol = 0.02    # 판정: 사건일 SOXS+SOXL 조정 수익률 합의 상한 (2%p)
+split_tol = 0.35               # 보조: 원시 종가 비율의 허용 폭
+max_abs_adj_return = 0.40      # 보조: 사건일 조정 수익률 절대값의 상한
 
-[[audit.reverse_splits]]
+[[audit.expected_reverse_splits]]   # 기업 행위 표와 대조해 차이만 보고한다
 symbol = "SOXS"
 date = "2026-03-05"
 ratio = 20
 
-[[audit.reverse_splits]]
+[[audit.expected_reverse_splits]]
 symbol = "SOXS"
 date = "2026-07-15"
 ratio = 10
 ```
 
-## 5. 의존성 (확인 필요)
+## 5. 의존성 (승인됨, 잠금 완료)
 
-`alpaca-py`, `pandas`, `numpy`, `pyarrow`, `pytest`. DuckDB는 스펙 01에서 쓰지 않는다(감사 집계는 pandas로 충분). python-dotenv와 httpx는 쓰지 않는다. 이 컴퓨터에는 `uv`가 없고 `python3`는 3.13.1이다. `uv` 설치가 필요하다.
+`alpaca-py 0.45.0`, `pandas 3.1.2`, `numpy 2.5.5`, `pyarrow 26.0.1`, 개발용 `pytest 9.2.0`. 모두 휠로 설치했고(`uv add --no-build`) `uv.lock`에 고정했다. Python은 3.13이다. DuckDB, python-dotenv, httpx는 쓰지 않는다. 휠이 없는 패키지가 생기면 멈추고 알린다.
 
 ## 6. 테스트 계획 (요구사항 → 테스트)
 
@@ -175,24 +193,23 @@ ratio = 10
 
 | 요구사항 | 테스트 파일 | 확인할 것 |
 |---|---|---|
-| 1.1~1.5 | `tests/test_config.py` | 키 누락 시 변수 이름만 담은 예외, 예외·`repr`에 키 값 없음, settings 없음 안내, `audit` 경로가 키를 읽지 않음 |
-| 2.4, 2.5, 2.6, 2.7 | `tests/data/test_retry.py` | 페이지 3개 이어 받기와 중간 페이지 적게 오는 경우, 분당 한도(가상 시계), 429 대기 후 같은 요청, 5xx 백오프 5회 후 `RetryExhausted` |
+| 1.1~1.5 | `tests/test_config.py` | `.env` 파서(주석·빈 줄 무시, 양끝 따옴표 한 쌍만 제거, 값 중간의 `#` 유지, 치환 안 함, `=` 없는 줄 무시, 환경 변수 우선), 키 누락 시 변수 이름만 담은 예외, 예외·`repr`에 키 값 없음, settings 없음 안내, `audit` 경로가 키를 읽지 않음 |
+| 2.5, 2.6, 2.7 | `tests/data/test_retry.py` | 분당 한도(요청 수 추정, 가상 시계), `X-RateLimit-Reset`의 Unix 시각·남은 초·해석 불가, 429 대기 후 같은 단위 재요청, 헤더 없음은 지수 백오프, 5xx·연결 오류 백오프 5회 후 `RetryExhausted`, 401은 재시도 없음 |
+| 2.4, 2.6, 2.7 | `tests/data/test_alpaca_client.py` | 계약 테스트(3.3절 ①~④), `classify` 분류, 응답을 우리 스키마로 변환(일봉 날짜 ET, 캘린더 ET 해석, 기업 행위 평탄화) |
 | 2.2, 2.3, 2.8, 2.9 | `tests/data/test_backfill.py` | 중단 후 이어 받기(완료 단위 건너뜀), 진행 중인 달은 기록하지 않음, 달이 지난 직후 15분 시점은 기록하지 않고 16분 넘으면 기록 |
 | 3.1~3.5 | `tests/data/test_store.py` | 열과 경로, 중복 제거(늦은 `fetched_at` 승리), `feed=iex` 거부, 쓰기 도중 예외에서 기존 파일 보존, 빈 분을 채우지 않음, `new`/`changed` 집계 |
 | 4.1~4.5 | `tests/data/test_adjust.py` | `adj_factor` 계산, 가격×계수와 거래량÷계수, 역분할일 전후 조정 수익률이 이어짐, 새 배당이 들어오면 해시가 바뀜 |
 | 5.1~5.5 | `tests/core/test_sessions.py` | 참조 `session_labels`와 일반일 전체 일치, 조기 폐장일 13:00·17:00 경계, 서머타임 전환 주 09:30 ET, 거래일 규칙(월요일 21:00과 화요일 02:00이 같은 화요일, 금요일 21:00·토요일·일요일 21:00은 월요일, 월요일 휴장이면 화요일), 캘린더에 없는 날짜는 `overnight` |
 | 6.1~6.4 | `tests/data/test_update.py` | 마지막 저장 이후와 최근 3거래일 덮어쓰기, 사라진 봉은 삭제하지 않음, 30일 초과 시 월 단위, 새 행·바뀐 행 출력 |
 | 7.1~7.5 | `tests/data/test_store_read.py`, `tests/core/test_resample.py` | 인덱스·열 규약, 참조 `resample_bars`와 일치(일반일), 조기 폐장일 혼합, 5분·15분·30분·60분 세션 경계, 봉인 구간(2026)을 읽어도 제한이 없음 |
-| 8.1~8.9 | `tests/data/test_audit.py` | 각 검사가 일부러 망가뜨린 자료에서 실패하고 정상 자료에서 통과, 정보 항목은 실패를 만들지 않음, 상관 기준 미달 시 상위 10일 나열, 보고서 파일과 종료 코드, "봉인 구간 포함" 문구 |
-| 9.1 | `tests/test_imports.py` | `alpaca`를 가져오는 파일이 `data/alpaca_client.py` 하나뿐 (소스 파일 문자열 검사) |
+| 8.1~8.9 | `tests/data/test_audit.py` | 각 검사가 일부러 망가뜨린 자료에서 실패하고 정상 자료에서 통과, 정보 항목은 실패를 만들지 않음, 역분할 판정(계수 비 ±0.5% 경계, 조정 수익률 합 2%p 경계, 표에 사건 없음, 기대 사건과 날짜가 다를 때 보고), 상관 기준 미달 시 상위 10일 나열, 보고서 파일과 종료 코드, "봉인 구간 포함" 문구 |
+| 9.1 | `tests/test_imports.py` | `alpaca`를 가져오는 파일이 `data/alpaca_client.py` 하나뿐이고, `src/`에 `_get_marketdata`, `_session`, `_retry`, `httpx`가 없음 (소스 파일 문자열 검사) |
 | 9.3 | `conftest.py` | 소켓 연결을 막아 네트워크를 쓰는 테스트는 실패시킨다 |
 
 성능(7.4의 5거래일 0.5초)은 합성 자료(1분봉 약 4,800행)로 시간을 재서 보고하고, 6.5와 2절의 백필 15분 목표는 실제 실행에서 재서 보고한다.
 
-## 7. 열린 결정
+## 7. 결정 기록
 
-기본안으로 진행하되 바꾸려면 알려 달라.
-
-1. **페이지 이어 받기.** 기본안: SDK 소스를 읽은 뒤 SDK 호출을 `fetch_page`로 감싸고, 이어 받기 루프는 우리 쪽(`fetch_all_pages`)에 둔다. SDK가 낮은 수준 호출을 노출하지 않으면 그때 httpx 추가 여부를 묻는다.
-2. **역분할 감사 임계값** 0.35, 0.40. 첫 실행에서 실측한 뒤 조정한다.
-3. **의존성과 `uv` 설치.** 5절의 다섯 개와 `uv` 설치를 승인해 달라.
+1. 의존성과 `uv` 설치: 승인됨. `uv.lock` 커밋. 휠이 없으면 멈춘다. 커밋은 로컬에만 하고 원격에 push하지 않는다.
+2. 페이지 이어 받기: SDK가 한다(설치한 0.45.0 소스에서 확인, `docs/data-api.md` 3절). 우리 쪽은 단위 루프와 재시도뿐이다.
+3. 역분할 감사: 판정은 조정 계수 비(±0.5%)와 두 종목 조정 수익률 합(2%p)이다. 0.35와 0.40은 보조 검사다.
