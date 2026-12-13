@@ -98,7 +98,7 @@ def draw_symbol(settings: Settings, store: Store, symbol: str, opts: dict, plan,
 def main() -> None:
     settings = load_app_settings()
     cfg0 = settings.chart
-    demo = os.environ.get("SOXL_DASH_DEMO") == "1"
+    demo = os.environ.get("SOXL_DASH_DEMO") == "1" or st.session_state.get("demo", False)
     if demo:
         data_dir = Path(demo_store_dir())
     else:
@@ -113,7 +113,11 @@ def main() -> None:
         calendar = store.load_calendar()
     except FileNotFoundError:
         st.title("SOXL·SOXS 차트")
-        st.warning("저장된 자료가 없습니다. `backfill` 을 먼저 실행하세요. (합성 자료로 보려면 README의 demo_data 를 쓰세요)")
+        st.warning("저장된 자료가 없습니다. `backfill` 을 먼저 실행하세요.")
+        st.write("키 없이 화면만 둘러보려면 합성 자료(실제 시세가 아님)로 볼 수 있습니다.")
+        if st.button("합성 자료로 둘러보기"):
+            st.session_state["demo"] = True
+            st.rerun()
         st.stop()
 
     sb = st.sidebar
