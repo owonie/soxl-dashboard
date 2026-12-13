@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from soxl_dash.config import Settings, load_settings
+from soxl_dash.config import Credentials, MissingCredentials, Settings, load_credentials, load_settings
 from soxl_dash.data.store import Store
 from soxl_dash.panels.bracket import plan_bracket
 from soxl_dash.panels.chart_data import (
@@ -22,7 +22,7 @@ from soxl_dash.panels.chart_data import (
     to_markdown,
     warmup_bars,
 )
-from soxl_dash.ui import chart, view
+from soxl_dash.ui import access, chart, hosted, view
 
 ET = "America/New_York"
 KST = "Asia/Seoul"
@@ -44,6 +44,51 @@ def demo_store_dir() -> str:
     path = tempfile.mkdtemp(prefix="soxl_demo_")
     build_demo_store(path)
     return path
+
+
+@st.cache_resource(show_spinner="실제 자료를 받는 중입니다 (처음 한 번, 약 1분)")
+def hosted_store_dir(key_id: str, secret: str) -> str:
+    settings = load_app_settings()
+    return str(hosted.build_hosted_store(settings, Credentials(key_id, secret)))
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def hosted_refresh(path: str, key_id: str, secret: str) -> str:
+    """2분에 한 번만 증분 갱신한다. 같은 시간 안의 다른 방문은 캐시를 쓴다."""
+    hosted.refresh_store(Path(path), load_app_settings(), Credentials(key_id, secret))
+    return pd.Timestamp.now(tz="UTC").strftime("%H:%M:%S")
+
+
+def _secret_env() -> dict:
+    env = dict(os.environ)
+    try:
+        for k in ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "APP_PASSWORD"):
+            if not env.get(k) and k in st.secrets:
+                env[k] = str(st.secrets[k])
+    except Exception:  # noqa: BLE001 - secrets 파일이 없으면 무시한다
+        pass
+    return env
+
+
+def _gate(env: dict) -> None:
+    """실제 자료를 서버에서 보여 주기 전의 접근 확인. 통과하지 못하면 여기서 멈춘다."""
+    expected = env.get("APP_PASSWORD", "")
+    if not expected:
+        st.error("APP_PASSWORD 가 설정되지 않아 실제 자료를 보여 주지 않습니다. Secrets 에 비밀번호를 넣으세요.")
+        st.stop()
+    if st.session_state.get("authed"):
+        return
+    entered = st.text_input("비밀번호", type="password")
+    if entered:
+        if access.check_password(entered, expected):
+            st.session_state["authed"] = True
+            st.rerun()
+        else:
+            import time
+
+            time.sleep(1)  # 무차별 대입을 조금 늦춘다
+            st.error("비밀번호가 맞지 않습니다.")
+    st.stop()
 
 
 def load_app_settings() -> Settings:
@@ -99,13 +144,30 @@ def main() -> None:
     settings = load_app_settings()
     cfg0 = settings.chart
     demo = os.environ.get("SOXL_DASH_DEMO") == "1" or st.session_state.get("demo", False)
-    if demo:
+    is_hosted = os.environ.get("SOXL_DASH_HOSTED") == "1" and not demo
+    if is_hosted:
+        st.set_page_config(page_title="SOXL·SOXS 차트", layout="wide")
+        env = _secret_env()
+        _gate(env)
+        try:
+            cred = load_credentials(env_path=None, environ=env)  # 서버 모드는 .env 파일을 읽지 않는다
+        except MissingCredentials as exc:
+            st.error(str(exc))
+            st.stop()
+        try:
+            data_dir = Path(hosted_store_dir(cred.key_id, cred.secret_key))
+            hosted_refresh(str(data_dir), cred.key_id, cred.secret_key)
+        except Exception as exc:  # noqa: BLE001 - 메시지에 키가 섞일 수 있어 종류만 알린다
+            st.error(f"실제 자료를 받지 못했습니다: {type(exc).__name__}. 잠시 뒤 다시 시도하세요.")
+            st.stop()
+    elif demo:
         data_dir = Path(demo_store_dir())
     else:
         data_dir = Path(os.environ.get("SOXL_DASH_DATA_DIR", settings.data_dir))
         if not data_dir.is_absolute():
             data_dir = ROOT / data_dir
-    st.set_page_config(page_title="SOXL·SOXS 차트", layout="wide")
+    if not is_hosted:
+        st.set_page_config(page_title="SOXL·SOXS 차트", layout="wide")
     if demo:
         st.warning("합성 자료로 만든 데모 화면입니다. 실제 시세가 아닙니다.")
     store = Store(data_dir)

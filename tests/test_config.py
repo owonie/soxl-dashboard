@@ -162,3 +162,12 @@ def test_example_settings_chart_and_order_sections():
     assert c.vwap_on and c.vwap_anchor == "regular" and c.warmup_multiple == 5
     assert s.order.amount_krw == 1_000_000 and s.order.usd_krw == 1500 and s.order.stop_loss == 0.034
     assert s.order.take_profits == (0.06, 0.10, 0.15)
+
+
+def test_env_path_none_uses_environment_only(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("APCA_API_KEY_ID=fromfile\nAPCA_API_SECRET_KEY=fromfile\n")
+    with pytest.raises(MissingCredentials):
+        load_credentials(None, environ={})
+    cred = load_credentials(None, environ={"APCA_API_KEY_ID": "a", "APCA_API_SECRET_KEY": "b"})
+    assert cred.key_id == "a"

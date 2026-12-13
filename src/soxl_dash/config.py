@@ -63,13 +63,13 @@ class Credentials:
 
 
 def load_credentials(
-    env_path: str | Path = ".env",
+    env_path: str | Path | None = ".env",
     environ: Mapping[str, str] | None = None,
 ) -> Credentials:
-    """이미 설정된(비어 있지 않은) 환경 변수가 .env 보다 우선한다."""
+    """이미 설정된(비어 있지 않은) 환경 변수가 .env 보다 우선한다. env_path 가 None 이면 환경 변수만 쓴다."""
     environ = os.environ if environ is None else environ
-    path = Path(env_path)
-    from_file = parse_env(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    path = Path(env_path) if env_path is not None else None
+    from_file = parse_env(path.read_text(encoding="utf-8")) if path is not None and path.is_file() else {}
 
     def pick(name: str) -> str:
         return environ.get(name) or from_file.get(name, "")
