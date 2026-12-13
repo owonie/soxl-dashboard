@@ -109,3 +109,77 @@ class Store:
             return None
         ts = pd.read_parquet(self._bars_path(symbol, years[-1]), columns=["ts"])["ts"]
         return ts.max()
+
+    # ---- 일봉과 조정 계수 ------------------------------------------------------
+
+    def _daily_path(self, symbol: str) -> Path:
+        return self.root / "daily" / f"symbol={symbol}" / "part.parquet"
+
+    @staticmethod
+    def adj_factor_hash(daily: pd.DataFrame) -> str:
+        """날짜순 adj_factor 전체를 소수 10자리로 반올림해 sha256 으로 만든다."""
+        d = daily.sort_values("date")
+        lines = [f"{pd.Timestamp(t):%Y-%m-%d}:{f:.10f}" for t, f in zip(d["date"], d["adj_factor"])]
+        return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+    def write_daily(self, symbol: str, raw: pd.DataFrame, adjusted: pd.DataFrame) -> DailyResult:
+        """raw: date, open, high, low, close, volume. adjusted: date, close (adjustment=all)."""
+        daily = raw[["date", "open", "high", "low", "close", "volume"]].copy()
+        daily["date"] = pd.to_datetime(daily["date"]).astype("datetime64[ns]")
+        adj = adjusted[["date", "close"]].rename(columns={"close": "adj_close"}).copy()
+        adj["date"] = pd.to_datetime(adj["date"]).astype("datetime64[ns]")
+        daily = daily.merge(adj, on="date", how="left").sort_values("date").reset_index(drop=True)
+        for c in ("open", "high", "low", "close", "volume", "adj_close"):
+            daily[c] = daily[c].astype("float64")
+        daily["adj_factor"] = daily["adj_close"] / daily["close"]
+        digest = self.adj_factor_hash(daily)
+        path = self._daily_path(symbol)
+        previous = None
+        if path.is_file():
+            meta = pq.read_schema(path).metadata or {}
+            previous = meta.get(HASH_KEY, b"").decode() or None
+        table = pa.Table.from_pandas(daily[DAILY_COLUMNS], preserve_index=False)
+        table = table.replace_schema_metadata({**(table.schema.metadata or {}), HASH_KEY: digest.encode()})
+        _atomic_write(table, path)
+        return DailyResult(hash=digest, previous_hash=previous, changed_hash=previous is not None and previous != digest)
+
+    def load_daily(self, symbol: str, start, end, adjusted: bool = False) -> pd.DataFrame:
+        path = self._daily_path(symbol)
+        if not path.is_file():
+            raise FileNotFoundError(f"{symbol} 일봉이 없습니다. backfill 을 먼저 실행하세요: {path}")
+        d = pd.read_parquet(path)
+        d["date"] = pd.to_datetime(d["date"]).astype("datetime64[ns]")
+        d = d[(d["date"] >= pd.Timestamp(start)) & (d["date"] <= pd.Timestamp(end))].set_index("date")
+        d = d.sort_index()
+        if adjusted:
+            f = d["adj_factor"]
+            for c in ("open", "high", "low", "close"):
+                d[c] = d[c] * f
+            d["volume"] = d["volume"] / f
+        return d
+
+    # ---- 캘린더와 기업 행위 ----------------------------------------------------
+
+    def write_calendar(self, calendar: pd.DataFrame) -> None:
+        cal = calendar[["date", "open_utc", "close_utc", "is_early_close"]].copy()
+        cal["date"] = pd.to_datetime(cal["date"]).astype("datetime64[ns]")
+        _atomic_write(pa.Table.from_pandas(cal.sort_values("date").reset_index(drop=True), preserve_index=False),
+                      self.root / "calendar.parquet")
+
+    def load_calendar(self) -> pd.DataFrame:
+        path = self.root / "calendar.parquet"
+        if not path.is_file():
+            raise FileNotFoundError(f"calendar.parquet 이 없습니다. backfill 을 먼저 실행하세요: {path}")
+        cal = pd.read_parquet(path)
+        cal["date"] = pd.to_datetime(cal["date"]).astype("datetime64[ns]")
+        return cal
+
+    def write_corporate_actions(self, actions: pd.DataFrame) -> None:
+        _atomic_write(pa.Table.from_pandas(actions.reset_index(drop=True), preserve_index=False),
+                      self.root / "corporate_actions.parquet")
+
+    def load_corporate_actions(self) -> pd.DataFrame:
+        path = self.root / "corporate_actions.parquet"
+        if not path.is_file():
+            raise FileNotFoundError(f"corporate_actions.parquet 이 없습니다. backfill 을 먼저 실행하세요: {path}")
+        return pd.read_parquet(path)

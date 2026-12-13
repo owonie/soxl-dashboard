@@ -28,9 +28,9 @@ def make_calendar(dates, early=()) -> pd.DataFrame:
     ]
     return pd.DataFrame(
         {
-            "date": d,
-            "open_utc": pd.DatetimeIndex(open_utc),
-            "close_utc": pd.DatetimeIndex(close_utc),
+            "date": d.astype("datetime64[ns]"),
+            "open_utc": pd.DatetimeIndex(open_utc).astype("datetime64[ns, UTC]"),
+            "close_utc": pd.DatetimeIndex(close_utc).astype("datetime64[ns, UTC]"),
             "is_early_close": is_early,
         }
     )
