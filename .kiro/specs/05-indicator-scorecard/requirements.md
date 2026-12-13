@@ -108,10 +108,11 @@
 
 #### Acceptance Criteria
 
-1. THE 시스템 SHALL 봉인 구간의 자료를 `unseal=True`를 명시한 호출에만 돌려준다.
+1. THE 시스템 SHALL 탐색(계층 2) 계산이 자료를 `data/research.py`의 연구용 읽기 함수로만 읽게 하고, 이 함수는 `unseal=True`를 명시한 호출에만 봉인 구간의 자료를 돌려준다. 저장소의 `load_bars`에는 제한을 두지 않는다.
 2. WHEN 봉인 구간이 읽히면, THE Registry SHALL 누가(전략, 규칙 해시) 언제 읽었는지 기록한다.
 3. THE 시스템 SHALL 사전 등록된 확증 전략(계층 1)의 판정에는 전체 기간을 쓰고, 탐색(계층 2)에는 설계 구간과 검증 구간만 쓴다.
 4. IF 같은 전략 이름이 봉인 구간을 읽은 뒤 다른 규칙 해시로 다시 읽으려 하면, THEN THE 시스템 SHALL 경고하고 사용자의 확인을 받는다.
+5. WHERE 탐색 후보가 사전 등록한 기본 규칙에서 파생한 것이면, THE Registry SHALL `parent_rule`에 그 규칙의 해시를 남기고, THE Scorecard SHALL 그 후보의 판정을 전진 검증 전까지 조건부 이하로 제한한다.
 
 ### Requirement 9: 판정과 화면
 

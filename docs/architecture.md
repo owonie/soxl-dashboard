@@ -14,7 +14,7 @@ Alpaca REST ──► data/ (받기·저장·감사) ──► data/*.parquet
                                    ui/ (Streamlit 화면, 차트)
 ```
 
-의존 방향은 위에서 아래로만 흐른다. `core/`, `panels/`, `strategies/`, `validation/`은 Streamlit과 네트워크를 가져오지 않는다. `ui/`는 계산을 하지 않고 계산 결과(DataFrame)를 그리기만 한다.
+의존 방향은 위에서 아래로만 흐른다. `core/`, `panels/`, `strategies/`, `validation/`은 Streamlit과 네트워크를 가져오지 않고 파일도 다루지 않는다. 파일을 읽고 쓰는 일은 `data/`만 하고, `cli.py`와 `ui/`가 `data/`에서 읽은 자료를 계산 함수에 넘긴다. `ui/`는 계산을 하지 않고 계산 결과(DataFrame)를 그리기만 한다.
 
 ## 2. 폴더
 
@@ -36,7 +36,9 @@ soxl-dashboard/
 │   │   ├── calendar.py       # 거래일, 개장·폐장 시각
 │   │   ├── corporate_actions.py
 │   │   ├── adjust.py         # 일별 조정 계수
-│   │   └── audit.py          # 관문 1 검사
+│   │   ├── audit.py          # 관문 1 검사
+│   │   ├── research.py       # 탐색 계산용 읽기. 봉인 구간 보호
+│   │   └── registry.py       # 시도 기록 (추가만)
 │   ├── core/
 │   │   ├── sessions.py       # 세션 라벨, 거래일
 │   │   ├── resample.py
@@ -56,7 +58,7 @@ soxl-dashboard/
 │   │   ├── dsr.py
 │   │   ├── pbo.py
 │   │   ├── power.py
-│   │   └── registry.py       # 시도 기록
+│   │   └── verdict.py        # 판정
 │   └── ui/
 │       ├── app.py
 │       ├── chart.py          # 차트 컴포넌트를 부르는 유일한 파일
@@ -94,6 +96,8 @@ soxl-dashboard/
 | adj_close | `adjustment=all`로 받은 종가 |
 | adj_factor | `adj_close / close` |
 
+파일 메타데이터에 종목별 `adj_factor` 전체의 해시(`adj_factor_hash`)를 넣는다. 배당이나 분할이 새로 생기면 과거 계수가 모두 바뀌고 이 해시도 바뀐다.
+
 ### `data/calendar.parquet`
 
 date, open_utc, close_utc, is_early_close.
@@ -104,7 +108,11 @@ symbol, type, ex_date, old_rate, new_rate, 받은 원문(JSON 문자열).
 
 ### `data/stats/<패널>/<규칙 해시>.parquet`
 
-패널 통계의 계산 결과. 규칙(설정)의 해시와 데이터의 마지막 거래일을 파일 메타데이터에 넣는다. 둘 중 하나가 바뀌면 다시 계산한다.
+패널 통계의 계산 결과. 규칙(설정)의 해시, 데이터의 마지막 거래일, 조정 계수의 해시를 파일 메타데이터에 넣는다. 셋 중 하나가 바뀌면 다시 계산한다.
+
+### `data/_state/backfill.json`
+
+백필에서 끝난 종목·월의 목록. 완전히 지난 달만 적는다. 진행 중인 달은 적지 않는다.
 
 ### `data/registry/trials.jsonl`
 
@@ -119,6 +127,8 @@ symbol, type, ex_date, old_rate, new_rate, 받은 원문(JSON 문자열).
 3. 캘린더로 `trading_date`와 `session`(pre, regular, after, overnight)을 붙인다
 4. `adjusted=True`면 가격 열에 그날의 `adj_factor`를 곱하고 거래량은 나눈다
 5. 요청한 세션만 남긴다
+
+`load_bars`와 `load_daily`에는 봉인 구간 제한이 없다. 차트, 오늘의 상황, 감사, 사전 등록한 기본 규칙의 계산이 전체 기간을 읽는다. 탐색 계산(사전 등록 파일에 없는 규칙이나 파라미터)은 `data/research.py`의 `load_research_bars(..., unseal=False)`로만 읽는다. 이 함수는 `unseal=True`가 없으면 설계·검증 구간만 돌려주고, `unseal=True` 호출을 시도 기록에 남긴다.
 
 원시 가격과 조정 가격을 쓰는 곳은 고정이다.
 
