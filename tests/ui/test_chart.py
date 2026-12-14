@@ -164,3 +164,33 @@ def test_default_theme_is_dark_and_light_is_available():
 def test_grid_lines_are_faint():
     grid = charts()[0]["chart"]["grid"]
     assert grid["vertLines"]["color"].startswith("rgba") and grid["horzLines"]["color"].startswith("rgba")
+
+
+def test_provisional_bars_are_drawn_with_lower_opacity():
+    b = bars()
+    b["provisional"] = [False] * 9 + [True] * 3
+    data = charts(b)[0]["series"][0]["data"]
+    assert "color" not in data[0]
+    last = data[-1]
+    assert last["color"].startswith("rgba(") and last["borderColor"].startswith("rgba(") and last["wickColor"].startswith("rgba(")
+    assert float(last["color"].rstrip(")").split(",")[-1]) < 0.7
+
+
+def test_provisional_candle_color_follows_direction():
+    b = bars()
+    b["provisional"] = True
+    b.loc[b.index[0], "close"] = b.loc[b.index[0], "open"] - 1  # 하락봉
+    data = charts(b)[0]["series"][0]["data"]
+    up_rgb = ChartOptions().up_color.lstrip("#")
+    down_rgb = ChartOptions().down_color.lstrip("#")
+    to_rgb = lambda h: ", ".join(str(int(h[i:i + 2], 16)) for i in (0, 2, 4))
+    assert to_rgb(down_rgb) in data[0]["color"]
+    assert to_rgb(up_rgb) in data[1]["color"]
+
+
+def test_volume_pane_skips_nan_volumes_of_provisional_bars():
+    b = bars()
+    vol = b["volume"].copy()
+    vol.iloc[-3:] = np.nan
+    c = charts(b, panes=[Pane("거래량", [PaneSeries("거래량", "Histogram", vol)], 100)])
+    assert len(c[1]["series"][0]["data"]) == len(b) - 3

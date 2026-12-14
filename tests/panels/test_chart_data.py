@@ -204,3 +204,41 @@ def test_needs_adjustment_only_when_factor_jumps_inside_the_span():
     assert needs_adjustment(small) is False
     assert needs_adjustment(split.iloc[2:]) is False  # 분할일 이후만 보면 필요 없다
     assert needs_adjustment(split.iloc[0:0]) is False
+
+
+# ---- 잠정 봉 -------------------------------------------------------------------------
+
+def with_provisional(n_tail=6):
+    bars = make_bars()
+    bars["provisional"] = False
+    bars.iloc[-n_tail:, bars.columns.get_loc("provisional")] = True
+    return bars
+
+
+def test_price_indicators_use_provisional_bars_but_volume_and_vwap_do_not():
+    bars = with_provisional()
+    d = compute_chart_data(bars, START, CFG)
+    tail = bars.index[-6:]
+    assert d.sma[20].loc[tail].notna().all() and d.rsi.loc[tail].notna().all() and d.macd.loc[tail].notna().all().all()
+    pd.testing.assert_series_equal(d.sma[20], ind.sma(bars["close"], 20)[START:], check_names=False)
+    assert d.vwap.loc[tail].isna().all()  # VWAP 은 확정 봉만으로
+    assert d.volume.loc[tail].isna().all() and d.volume.iloc[:-6].notna().all()
+
+
+def test_vwap_on_confirmed_part_is_unchanged_by_provisional_tail():
+    bars = with_provisional()
+    d = compute_chart_data(bars, START, CFG)
+    plain = compute_chart_data(bars.drop(columns="provisional").iloc[:-6], START, CFG)
+    pd.testing.assert_series_equal(d.vwap.iloc[:-6], plain.vwap, check_names=False)
+
+
+def test_without_provisional_column_volume_is_the_bar_volume():
+    d = compute_chart_data(make_bars(), START, CFG)
+    pd.testing.assert_series_equal(d.volume, make_bars().loc[START:, "volume"], check_names=False)
+    assert d.provisional_count == 0
+
+
+def test_provisional_count_and_last_times():
+    d = compute_chart_data(with_provisional(), START, CFG)
+    assert d.provisional_count == 6
+    assert d.last_confirmed == d.bars.index[-7] and d.last_provisional == d.bars.index[-1]

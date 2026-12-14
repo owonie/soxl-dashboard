@@ -77,7 +77,14 @@ class Marker:
     shape: str = "circle"
 
 
+PROVISIONAL_ALPHA = 0.45
 _EPOCH = pd.Timestamp("1970-01-01")
+
+
+def _rgba(hex_color: str, alpha: float) -> str:
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r}, {g}, {b}, {alpha})"
 
 
 def _kst_seconds(index: pd.DatetimeIndex) -> np.ndarray:
@@ -129,10 +136,14 @@ def to_component_charts(
     if "session" in bars.columns and not opt.include_overnight:
         bars = bars[bars["session"] != "overnight"]
     times = _kst_seconds(bars.index) if len(bars) else np.array([], dtype="int64")
-    candles = [
-        {"time": int(t), "open": float(o), "high": float(h), "low": float(l), "close": float(c)}
-        for t, o, h, l, c in zip(times, bars["open"], bars["high"], bars["low"], bars["close"])
-    ]
+    prov = bars["provisional"].to_numpy() if "provisional" in bars.columns else np.zeros(len(bars), dtype=bool)
+    candles = []
+    for t, o, h, l, c, p in zip(times, bars["open"], bars["high"], bars["low"], bars["close"], prov):
+        rec = {"time": int(t), "open": float(o), "high": float(h), "low": float(l), "close": float(c)}
+        if p:  # 잠정(IEX) 봉은 같은 색을 낮은 투명도로 그린다
+            color = _rgba(opt.up_color if c >= o else opt.down_color, PROVISIONAL_ALPHA)
+            rec.update({"color": color, "borderColor": color, "wickColor": color})
+        candles.append(rec)
     candle_series: dict = {
         "type": "Candlestick",
         "data": candles,

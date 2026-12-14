@@ -33,6 +33,22 @@ class ChartData:
     macd: pd.DataFrame | None = None
     levels: list[Level] = field(default_factory=list)
     cfg: ChartSettings = ChartSettings()
+    volume: pd.Series | None = None  # 확정 봉의 거래량(잠정 봉은 NaN)
+
+    @property
+    def provisional_count(self) -> int:
+        return int(self.bars["provisional"].sum()) if "provisional" in self.bars.columns else 0
+
+    @property
+    def last_confirmed(self) -> pd.Timestamp | None:
+        b = self.bars[~self.bars["provisional"]] if "provisional" in self.bars.columns else self.bars
+        return b.index[-1] if len(b) else None
+
+    @property
+    def last_provisional(self) -> pd.Timestamp | None:
+        if self.provisional_count == 0:
+            return None
+        return self.bars[self.bars["provisional"]].index[-1]
 
 
 def warmup_bars(cfg: ChartSettings) -> int:
@@ -97,11 +113,14 @@ def compute_chart_data(
     smas = {n: cut(ind.sma(close, n)) for n in cfg.sma}
     emas = {n: cut(ind.ema(close, n)) for n in cfg.ema}
     visible = bars[vis]
+    confirmed_only = bars[~bars["provisional"]] if "provisional" in bars.columns else bars
+    volume = visible["volume"].where(~visible["provisional"]) if "provisional" in visible.columns else visible["volume"]
     return ChartData(
+        volume=volume,
         bars=visible,
         sma=smas,
         ema=emas,
-        vwap=cut(_vwap(bars, cfg.vwap_anchor)) if cfg.vwap_on else None,
+        vwap=cut(_vwap(confirmed_only, cfg.vwap_anchor).reindex(bars.index)) if cfg.vwap_on else None,
         bollinger=cut(ind.bollinger(close, cfg.bollinger_n, cfg.bollinger_k)) if cfg.bollinger_on else None,
         rsi=cut(ind.rsi(close, cfg.rsi_n)) if cfg.rsi_on else None,
         macd=cut(ind.macd(close, cfg.macd_fast, cfg.macd_slow, cfg.macd_signal)) if cfg.macd_on else None,

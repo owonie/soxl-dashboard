@@ -27,7 +27,7 @@ def build_inputs(data: ChartData, plan: BracketPlan | None = None, volume_on: bo
             overlays.append(Overlay(name, data.bollinger[col], BOLL_COLOR))
     panes: list[Pane] = []
     if volume_on:
-        panes.append(Pane("거래량", [PaneSeries("거래량", "Histogram", data.bars["volume"])], 110))
+        panes.append(Pane("거래량", [PaneSeries("거래량", "Histogram", data.volume if data.volume is not None else data.bars["volume"])], 110))
     if data.rsi is not None:
         panes.append(Pane(f"RSI({cfg.rsi_n})", [PaneSeries("RSI", "Line", data.rsi, "#a78bfa")], 110))
     if data.macd is not None:

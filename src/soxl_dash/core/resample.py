@@ -26,7 +26,9 @@ def _resample_group(bars: pd.DataFrame, minutes: int, regular_close_min: int) ->
     wall = df.index.tz_localize(None).normalize() + pd.to_timedelta(start_min, unit="m")
     df["bar_start"] = wall.tz_localize(ET)
     df["_pv"] = df["vwap"] * df["volume"]
+    extra = {"provisional": ("provisional", "max")} if "provisional" in df.columns else {}
     out = df.groupby("bar_start", sort=True).agg(
+        **extra,
         open=("open", "first"),
         high=("high", "max"),
         low=("low", "min"),
@@ -39,7 +41,11 @@ def _resample_group(bars: pd.DataFrame, minutes: int, regular_close_min: int) ->
     )
     out["vwap"] = out["_pv"] / out["volume"]
     out.index.name = bars.index.name
-    return out.drop(columns="_pv")
+    out = out.drop(columns="_pv")
+    if extra:
+        out["provisional"] = out["provisional"].astype(bool)
+        out = out[[c for c in out.columns if c != "provisional"] + ["provisional"]]
+    return out
 
 
 def resample_bars(bars: pd.DataFrame, minutes: int, early_close_dates) -> pd.DataFrame:
