@@ -238,3 +238,12 @@ def test_corporate_actions_refuses_possibly_truncated_result(http, source):
     http([(200, {"corporate_actions": {"cash_dividends": rows}, "next_page_token": None})])
     with pytest.raises(RuntimeError, match="1000"):
         source.fetch_corporate_actions(["SOXL"], "2016-01-01")
+
+
+def test_iex_feed_request_is_not_cut_to_sip_delay_and_rows_are_tagged_iex(http, source):
+    fake = http([bars_page("SOXL", [bar("2026-12-14T14:50:00Z")])])
+    df = source.fetch_bars("SOXL", pd.Timestamp("2026-12-14 14:40", tz="UTC"), pd.Timestamp("2026-12-14 14:59", tz="UTC"),
+                           feed="iex")
+    p = fake.calls[0][2]["params"]
+    assert val(p["feed"]) == "iex" and p["end"].startswith("2026-12-14T14:59:00")  # NOW 15:00 - 16분 보다 늦어도 그대로
+    assert set(df["feed"]) == {"iex"}

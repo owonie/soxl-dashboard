@@ -10,19 +10,33 @@ from .helpers import daily_frames, minute_bars
 
 
 class FakeSource:
-    def __init__(self, bars=None, fail_plan=None, daily=None, calendar=None, corporate=None):
+    def __init__(self, bars=None, fail_plan=None, daily=None, calendar=None, corporate=None, iex_bars=None,
+                 fail_feed=None):
         self.bars = bars or {}            # symbol -> DataFrame (ts UTC ...)
         self.fail_plan = fail_plan or {}  # (symbol, "YYYY-MM") -> list of exceptions to raise first
         self.bar_calls: list[tuple[str, pd.Timestamp, pd.Timestamp]] = []
+        self.feed_calls: list[str] = []
         self.daily_calls: list[tuple[str, str]] = []
         self.calendar_calls: list[tuple[str, str]] = []
         self.corporate_calls: list[tuple] = []
+        self.iex_bars = iex_bars or {}
+        self.fail_feed = fail_feed or {}  # feed -> list of exceptions to raise first
         self._daily = daily
         self._calendar = calendar
         self._corporate = corporate
 
-    def fetch_bars(self, symbol, start, end):
+    def fetch_bars(self, symbol, start, end, feed="sip"):
         self.bar_calls.append((symbol, pd.Timestamp(start), pd.Timestamp(end)))
+        self.feed_calls.append(feed)
+        plan_f = self.fail_feed.get(feed)
+        if plan_f:
+            raise plan_f.pop(0)
+        if feed == "iex":
+            df = self.iex_bars.get(symbol)
+            if df is None or df.empty:
+                return _empty_bars()
+            m = (df["ts"] >= pd.Timestamp(start)) & (df["ts"] <= pd.Timestamp(end))
+            return df[m].assign(feed="iex").reset_index(drop=True)
         key = (symbol, f"{pd.Timestamp(start):%Y-%m}")
         plan = self.fail_plan.get(key)
         if plan:

@@ -34,7 +34,7 @@ CORPORATE_PAGE_LIMIT = 1000  # SDK 는 이 응답의 페이지를 합치지 못�
 
 
 class MarketDataSource(Protocol):
-    def fetch_bars(self, symbol: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...
+    def fetch_bars(self, symbol: str, start: pd.Timestamp, end: pd.Timestamp, feed: str = "sip") -> pd.DataFrame: ...
     def fetch_daily(self, symbol: str, adjustment: str, start: str) -> pd.DataFrame: ...
     def fetch_calendar(self, start: str, end: str) -> pd.DataFrame: ...
     def fetch_corporate_actions(self, symbols: list[str], start: str) -> pd.DataFrame: ...
@@ -56,6 +56,18 @@ def classify(exc: Exception) -> RetryDecision:
     return RetryDecision("fatal")
 
 
+def is_subscription_error(exc: Exception) -> bool:
+    """403: 구독 범위 밖(무료 플랜에서 최근 15분 SIP 를 요청한 경우 등)."""
+    return isinstance(exc, APIError) and exc.status_code == 403
+
+
+def describe_error(exc: Exception) -> str:
+    """화면과 기록에 남길 짧은 설명. 응답 본문과 메시지는 넣지 않는다."""
+    if isinstance(exc, APIError):
+        return f"APIError {exc.status_code}"
+    return type(exc).__name__
+
+
 def _empty(columns: list[str]) -> pd.DataFrame:
     return pd.DataFrame({c: pd.Series(dtype="float64") for c in columns})
 
@@ -74,24 +86,25 @@ class AlpacaSource:
         self._delay = pd.Timedelta(minutes=sip_delay_minutes)
         self._clock = clock
 
-    def _cap_end(self, end: pd.Timestamp) -> pd.Timestamp:
-        """무료 플랜은 최근 15분의 SIP 를 못 받는다."""
-        return min(pd.Timestamp(end), self._clock() - self._delay)
+    def _cap_end(self, end: pd.Timestamp, feed: str = "sip") -> pd.Timestamp:
+        """무료 플랜은 최근 15분의 SIP 를 못 받는다. IEX 는 자르지 않는다."""
+        return pd.Timestamp(end) if feed == "iex" else min(pd.Timestamp(end), self._clock() - self._delay)
 
-    def _bars(self, symbol: str, timeframe: TimeFrame, adjustment: Adjustment, start, end):
+    def _bars(self, symbol: str, timeframe: TimeFrame, adjustment: Adjustment, start, end, feed: str = "sip"):
         req = StockBarsRequest(
             symbol_or_symbols=symbol,
             timeframe=timeframe,
             start=pd.Timestamp(start).to_pydatetime(),
-            end=self._cap_end(end).to_pydatetime(),
+            end=self._cap_end(end, feed).to_pydatetime(),
             adjustment=adjustment,
-            feed=DataFeed.SIP,
+            feed=DataFeed.IEX if feed == "iex" else DataFeed.SIP,
             sort=Sort.ASC,
         )
         return self._data.get_stock_bars(req).data.get(symbol, [])
 
-    def fetch_bars(self, symbol: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-        bars = self._bars(symbol, TimeFrame.Minute, Adjustment.RAW, start, end)
+    def fetch_bars(self, symbol: str, start: pd.Timestamp, end: pd.Timestamp, feed: str = "sip") -> pd.DataFrame:
+        """feed="iex" 는 최근 15분(잠정)용이다. end 를 SIP 지연으로 자르지 않는다. 저장소에는 쓰지 않는다."""
+        bars = self._bars(symbol, TimeFrame.Minute, Adjustment.RAW, start, end, feed)
         if not bars:
             return _empty(BAR_COLUMNS)
         fetched = self._clock()
@@ -105,7 +118,7 @@ class AlpacaSource:
                 "volume": [b.volume for b in bars],
                 "trade_count": [int(b.trade_count or 0) for b in bars],
                 "vwap": [b.vwap if b.vwap is not None else float("nan") for b in bars],
-                "feed": "sip",
+                "feed": feed,
                 "fetched_at": fetched,
             }
         )[BAR_COLUMNS]
