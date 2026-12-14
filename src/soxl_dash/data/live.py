@@ -68,9 +68,10 @@ def refresh_live(
                     mode = "iex"
                     result.fallback_to_iex = True
                     result.notice = "SIP 실시간 구독을 확인하세요(403). 무료 방식(확정 15분 지연 + IEX 잠정)으로 동작합니다."
-            bars = _fetch_sip(source, symbol, last, cutoff)
-            if len(bars):
-                store.write_bars(symbol, bars)
+            if last < cutoff:  # 저장된 마지막 봉이 이미 확정 구간의 끝이면 SIP 호출을 건너뛴다(start > end 는 400)
+                bars = _fetch_sip(source, symbol, last, cutoff)
+                if len(bars):
+                    store.write_bars(symbol, bars)
             result.confirmed_end = store.last_ts(symbol)
             tail = source.fetch_bars(symbol, cutoff, now, feed="iex")
             result.provisional[symbol] = tail.drop_duplicates("ts", keep="last").reset_index(drop=True)

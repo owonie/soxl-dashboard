@@ -105,3 +105,10 @@ def test_provisional_bar_with_same_time_as_confirmed_is_dropped_in_merge_not_her
     src = FakeSource(bars=server(), iex_bars=server())
     res = refresh_live(src, store, settings(), now=NOW)
     assert res.provisional["SOXL"]["ts"].is_unique
+
+
+def test_sip_call_skipped_when_stored_data_already_reaches_the_cutoff(store):
+    src = FakeSource(bars=server(), iex_bars=server())
+    early_now = pd.Timestamp("2026-12-14 14:50", tz="UTC")  # cutoff 14:34 < 저장된 마지막 14:40
+    res = refresh_live(src, store, settings(), now=early_now)
+    assert "sip" not in src.feed_calls and res.error is None

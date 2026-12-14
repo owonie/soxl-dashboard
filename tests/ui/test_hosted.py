@@ -15,7 +15,7 @@ APP = str(ROOT / "src/soxl_dash/ui/app.py")
 NOW = pd.Timestamp("2026-12-12 12:00", tz="UTC")
 
 
-def fake_source(tmp_path) -> FakeSource:
+def fake_source(tmp_path, iex_day: str | None = None, fail_iex=None) -> FakeSource:
     """합성 저장소의 내용을 그대로 돌려주는 가짜 Alpaca."""
     demo = build_demo_store(tmp_path / "server", days=30)
     bars = {s: demo.load_all_bars_raw(s) for s in ("SOXL", "SOXS")}
@@ -27,7 +27,13 @@ def fake_source(tmp_path) -> FakeSource:
         adj["close"] = d["adj_close"]
         return raw if adjustment == "raw" else adj
 
-    return FakeSource(bars=bars, daily=daily, calendar=demo.load_calendar(), corporate=demo.load_corporate_actions())
+    iex = {}
+    if iex_day:
+        from tests.data.helpers import minute_bars
+        iex = {s_: minute_bars(iex_day, "09:50", "10:00", base=40.0 + i, seed=i, feed="iex")
+               for i, s_ in enumerate(("SOXL", "SOXS"))}
+    return FakeSource(bars=bars, daily=daily, calendar=demo.load_calendar(), corporate=demo.load_corporate_actions(),
+                      iex_bars=iex, fail_feed=fail_iex or {})
 
 
 # ---- access ------------------------------------------------------------------
@@ -64,6 +70,9 @@ def test_refresh_store_adds_nothing_when_server_has_nothing_new(tmp_path):
 
 @pytest.fixture()
 def hosted_env(monkeypatch, tmp_path):
+    import streamlit as st
+    st.cache_resource.clear()
+    st.cache_data.clear()
     src = fake_source(tmp_path)
     monkeypatch.setenv("SOXL_DASH_HOSTED", "1")
     monkeypatch.delenv("SOXL_DASH_DEMO", raising=False)
@@ -110,3 +119,51 @@ def test_hosted_missing_keys_shows_message_without_leaking(hosted_env):
     assert not at.exception
     text = " ".join(e.value for e in at.error)
     assert "APCA_API_KEY_ID" in text and "secret-test" not in text
+
+
+# ---- 장중 자동 갱신 ---------------------------------------------------------------------
+
+def live_app(hosted_env, tmp_path, **kw):
+    import streamlit as st
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    src = fake_source(tmp_path / "live", iex_day="2026-12-14", **kw)
+    hosted_env.setattr(hosted, "make_source", lambda credentials, settings: src)
+    hosted_env.setenv("APP_PASSWORD", "open-sesame")
+    hosted_env.setenv("SOXL_DASH_NOW", "2026-12-14 15:00")  # 월요일 10:00 ET, 거래 시간
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.text_input[0].set_value("open-sesame").run()
+    return at, src
+
+
+def test_live_refresh_shows_provisional_and_freshness_during_trading_hours(hosted_env, tmp_path):
+    at, src = live_app(hosted_env, tmp_path)
+    assert not at.exception, [e.value for e in at.exception]
+    text = " ".join(c.value for c in at.caption)
+    assert "잠정 구간 마지막 봉" in text and "IEX 잠정" in text and "현재 시각" in text
+    assert "iex" in src.feed_calls
+    assert any(c.label == "자동 갱신" for c in at.sidebar.checkbox)
+    assert [o for o in at.sidebar.selectbox if o.label == "주기(초)"][0].value == 10
+
+
+def test_live_error_keeps_old_data_and_shows_failure(hosted_env, tmp_path):
+    import requests
+    at, src = live_app(hosted_env, tmp_path, fail_iex={"iex": [requests.exceptions.ConnectionError("x")] * 3})
+    assert not at.exception, [e.value for e in at.exception]
+    text = " ".join(c.value for c in at.caption)
+    assert "마지막 갱신 실패" in text and "ConnectionError" in text and "이전 데이터를 그대로" in text
+    assert "마지막 봉" in text  # 확정 봉은 그대로 보인다
+
+
+def test_outside_trading_hours_no_refresh_and_closed_label(hosted_env, tmp_path):
+    import streamlit as st
+    st.cache_resource.clear()
+    src = fake_source(tmp_path / "closed", iex_day="2026-12-14")
+    hosted_env.setattr(hosted, "make_source", lambda credentials, settings: src)
+    hosted_env.setenv("APP_PASSWORD", "open-sesame")
+    hosted_env.setenv("SOXL_DASH_NOW", "2026-12-13 17:00")  # 일요일
+    at = AppTest.from_file(APP, default_timeout=120).run()
+    at.text_input[0].set_value("open-sesame").run()
+    assert not at.exception
+    assert "iex" not in src.feed_calls
+    assert any("휴장" in c.value and "다음 프리마켓" in c.value for c in at.caption)

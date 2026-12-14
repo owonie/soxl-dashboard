@@ -12,7 +12,12 @@ import pandas as pd
 import streamlit as st
 
 from soxl_dash.config import Credentials, MissingCredentials, Settings, load_credentials, load_settings
+from soxl_dash.core.resample import resample_bars
+from soxl_dash.data.live import refresh_live
 from soxl_dash.data.store import Store
+from soxl_dash.panels.freshness import freshness_lines
+from soxl_dash.panels.live_merge import merge_provisional
+from soxl_dash.panels.market_clock import market_state
 from soxl_dash.panels.bracket import plan_bracket
 from soxl_dash.panels.chart_data import (
     bar_value_table,
@@ -121,7 +126,60 @@ def cached_load(data_dir: str, symbol: str, start: str, end: str, sessions: tupl
     return bars, vstart, adjusted, daily
 
 
-def draw_symbol(settings: Settings, store: Store, symbol: str, opts: dict, plan, key_suffix: str):
+REFRESH_CHOICES = (5, 10, 30, 60)
+
+
+@st.cache_resource
+def live_state() -> dict:
+    """프로세스 안의 모든 화면 세션이 공유하는 잠정 봉과 갱신 상태. 파일에 쓰지 않는다."""
+    return {"prov": {}, "error": None, "error_at": None, "notice": None, "last_run": None,
+            "backoff_until": None, "confirmed_end": None}
+
+
+def _now() -> pd.Timestamp:
+    forced = os.environ.get("SOXL_DASH_NOW")  # 시험용: 현재 시각 고정
+    return pd.Timestamp(forced, tz="UTC") if forced else pd.Timestamp.now(tz="UTC")
+
+
+def run_live_refresh(source, store: Store, settings: Settings, now: pd.Timestamp, interval: int, live_feed: str) -> None:
+    """공유 상태를 갱신한다. 같은 주기 안에 다른 세션이 이미 갱신했으면 건너뛴다. 429 이면 주기를 두 배로 늘린다."""
+    state = live_state()
+    if state["backoff_until"] is not None and now < state["backoff_until"]:
+        return
+    if state["last_run"] is not None and (now - state["last_run"]).total_seconds() < interval * 0.9:
+        return
+    res = refresh_live(source, store, settings, now, live_feed)
+    state["last_run"] = now
+    state["notice"] = res.notice
+    if res.error is None:
+        state["error"], state["error_at"], state["prov"] = None, None, res.provisional
+    else:
+        state["error"], state["error_at"] = res.error, res.error_at  # 이전 잠정 봉은 그대로 둔다
+        if res.rate_limited:
+            state["backoff_until"] = now + pd.Timedelta(seconds=2 * interval)
+    if res.confirmed_end is not None:
+        state["confirmed_end"] = res.confirmed_end
+
+
+def with_provisional(store: Store, calendar: pd.DataFrame, symbol: str, bars: pd.DataFrame, opts: dict,
+                     prov: pd.DataFrame | None, adjusted: bool) -> pd.DataFrame:
+    """마지막 거래일의 1분 확정 봉에 잠정 봉을 이어 붙이고 N분봉으로 다시 묶어 bars 의 그 날을 바꾼다."""
+    if prov is None or prov.empty or opts["minutes"] == 0 or adjusted:
+        return bars
+    day = pd.DatetimeIndex(prov["ts"]).tz_convert(ET).tz_localize(None).normalize().max()
+    one = store.load_bars(symbol, day, day, opts["sessions"], False, 1)
+    merged = merge_provisional(one, prov, calendar, opts["sessions"])
+    if not merged["provisional"].any():
+        return bars
+    early = calendar.loc[calendar["is_early_close"], "date"]
+    tail = resample_bars(merged, opts["minutes"], early)
+    base = bars[bars["trading_date"] != day].copy()
+    base["provisional"] = False
+    return pd.concat([base, tail]).sort_index()
+
+
+def draw_symbol(settings: Settings, store: Store, symbol: str, opts: dict, plan, key_suffix: str, calendar=None,
+                prov: pd.DataFrame | None = None):
     cfg = opts["cfg"]
     last = store.last_ts(symbol)
     bars, vstart, adjusted, daily = cached_load(
@@ -130,6 +188,8 @@ def draw_symbol(settings: Settings, store: Store, symbol: str, opts: dict, plan,
     if bars[bars.index >= vstart].empty:
         st.info(f"{symbol}: 선택한 구간에 봉이 없습니다.")
         return None
+    if calendar is not None:
+        bars = with_provisional(store, calendar, symbol, bars, opts, prov, adjusted)
     data = compute_chart_data(bars, vstart, cfg, daily=daily, intraday=opts["minutes"] > 0)
     overlays, panes, lines = view.build_inputs(data, plan if plan is not None else None, cfg.volume_on)
     chart.render(data.bars, overlays, panes, lines,
@@ -219,9 +279,6 @@ def main() -> None:
     opts = dict(cfg=cfg, start=start, end=end, sessions=SESSIONS[sess], minutes=TIMEFRAMES[tf], tf=tf, range=rng)
 
     st.title("SOXL·SOXS 차트")
-    last_bar = store.last_ts(symbol)
-    if last_bar is not None:
-        st.caption(f"마지막 봉: {last_bar.tz_convert(KST):%Y-%m-%d %H:%M} KST ({last_bar.tz_convert(ET):%Y-%m-%d %H:%M} ET) · 출처: 저장소(SIP 확정)")
 
     with st.expander("진입가로 익절·손절 가격 보기", expanded=False):
         c1, c2, c3, c4 = st.columns(4)
@@ -248,27 +305,68 @@ def main() -> None:
             else:
                 st.warning("이 예산으로는 1주도 살 수 없습니다.")
 
-    symbols = list(settings.symbols) if both else [symbol]
-    cols = st.columns(len(symbols))
-    datas = {}
-    for col, sym in zip(cols, symbols):
-        with col:
-            datas[sym] = draw_symbol(settings, store, sym, opts, plan if sym == symbol else None, "x2" if both else "x1")
+    now = _now()
+    market = market_state(now, calendar)
+    live_cred = None
+    if not demo:
+        if is_hosted:
+            live_cred = cred
+        else:
+            try:
+                live_cred = load_credentials(env_path=ROOT / ".env", environ=os.environ)
+            except MissingCredentials:
+                live_cred = None
+    live_feed = os.environ.get("ALPACA_LIVE_FEED", "iex")
+    sb.header("자동 갱신")
+    if live_cred is None:
+        sb.caption("키가 있을 때만 자동 갱신이 켜집니다(합성 자료 모드에서는 꺼짐).")
+        auto, interval = False, 10
+    else:
+        auto = sb.checkbox("자동 갱신", value=True)
+        interval = sb.selectbox("주기(초)", list(REFRESH_CHOICES), index=1)
+    live_active = bool(live_cred) and auto and market.state == "trading"
+    source = hosted.make_source(live_cred, settings) if live_active else None
 
-    st.subheader("값 조회")
-    cur = datas.get(symbol)
-    if cur is not None and len(cur.bars):
-        lastbar = cur.bars.index[-1].tz_convert(KST)
-        d = st.date_input("날짜(KST)", value=lastbar.date(), key="lookup_date")
-        t = st.time_input("시각(KST)", value=lastbar.time(), key="lookup_time")
-        at = pd.Timestamp.combine(d, t).tz_localize(KST).tz_convert(ET)
-        try:
-            table = bar_value_table(cur, at)
-            st.caption(f"{symbol} {tf}봉 · {table.attrs['kst']} KST ({table.attrs['et']} ET)")
-            st.dataframe(table, hide_index=True)
-            st.code(to_markdown(table, symbol, tf), language="markdown")
-        except ValueError:
-            st.info("그 시각 이전에 보이는 봉이 없습니다. 기간을 넓혀 보세요.")
+    def live_area() -> None:
+        state = live_state()
+        if live_active and source is not None:
+            run_live_refresh(source, store, settings, _now(), interval, live_feed)
+        t_now = _now()
+        symbols = list(settings.symbols) if both else [symbol]
+        cols = st.columns(len(symbols))
+        datas = {}
+        for col, sym in zip(cols, symbols):
+            with col:
+                datas[sym] = draw_symbol(settings, store, sym, opts, plan if sym == symbol else None,
+                                         "x2" if both else "x1", calendar=calendar_df, prov=state["prov"].get(sym))
+        cur = datas.get(symbol)
+        last_conf = store.last_ts(symbol)
+        prov_df = state["prov"].get(symbol)
+        last_prov = pd.Timestamp(prov_df["ts"].max()) if prov_df is not None and not prov_df.empty else None
+        lines_ = freshness_lines(t_now, last_conf, last_prov, market.state == "trading", live_feed,
+                                 state["error"], state["error_at"], state["notice"])
+        if live_cred is None or not auto:
+            lines_.insert(0, "자동 갱신 꺼짐. 저장소의 확정 봉만 보여 줍니다." if live_cred else "출처: 저장소(SIP 확정)")
+        if market.state != "trading":
+            lines_.insert(0, market.label)
+        st.caption("  \n".join(lines_))
+
+        st.subheader("값 조회")
+        if cur is not None and len(cur.bars):
+            lastbar = cur.bars.index[-1].tz_convert(KST)
+            d = st.date_input("날짜(KST)", value=lastbar.date(), key="lookup_date")
+            t = st.time_input("시각(KST)", value=lastbar.time(), key="lookup_time")
+            at = pd.Timestamp.combine(d, t).tz_localize(KST).tz_convert(ET)
+            try:
+                table = bar_value_table(cur, at)
+                st.caption(f"{symbol} {tf}봉 · {table.attrs['kst']} KST ({table.attrs['et']} ET)")
+                st.dataframe(table, hide_index=True)
+                st.code(to_markdown(table, symbol, tf), language="markdown")
+            except ValueError:
+                st.info("그 시각 이전에 보이는 봉이 없습니다. 기간을 넓혀 보세요.")
+
+    calendar_df = calendar
+    st.fragment(run_every=interval if live_active else None)(live_area)()
 
 
 main()
